@@ -1,9 +1,9 @@
 # 0006. Servidor MCP no backend
 
-- **Status:** Aceito
+- **Status:** Substituído por 0018
 - **Data:** 2026-12-04
 - **Substitui:** —
-- **Substituído por:** —
+- **Substituído por:** [0018](0018-mcp-com-tools-geradas-do-openapi.md)
 
 ## Contexto
 

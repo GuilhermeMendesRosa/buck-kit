@@ -30,7 +30,7 @@ O objetivo é que qualquer pessoa — ou agente de IA — entenda **por que** o 
 | [0003](0003-backend-rust-com-sqlite-na-vps.md) | Backend em Rust com SQLite, numa VPS própria | Aceito | 2026-12-04 |
 | [0004](0004-componentes-com-shadcn-ui.md) | Componentes com shadcn/ui e Tailwind | Aceito | 2026-12-04 |
 | [0005](0005-contrato-openapi-com-tipos-gerados.md) | Contrato OpenAPI gerado do Rust, com o cliente TS gerado dele | Aceito | 2026-12-04 |
-| [0006](0006-servidor-mcp-no-backend.md) | Servidor MCP no backend | Aceito | 2026-12-04 |
+| [0006](0006-servidor-mcp-no-backend.md) | Servidor MCP no backend | Substituído por 0018 | 2026-12-04 |
 | [0007](0007-dinheiro-em-centavos-inteiros.md) | Dinheiro em centavos inteiros | Aceito | 2026-12-04 |
 | [0008](0008-gates-de-qualidade-deterministicos.md) | Gates de qualidade determinísticos no lugar da revisão linha a linha | Aceito | 2026-12-04 |
 | [0009](0009-importacao-unica-do-notion.md) | Importação única do histórico do Notion | Aceito | 2026-12-04 |
@@ -42,3 +42,4 @@ O objetivo é que qualquer pessoa — ou agente de IA — entenda **por que** o 
 | [0015](0015-deploy-e-backup.md) | Deploy e backup | Aceito | 2026-12-04 |
 | [0016](0016-formato-da-importacao-do-notion.md) | Formato da importação do Notion | Proposto | 2026-12-04 |
 | [0017](0017-graficos-com-shadcn-chart.md) | Gráficos com o chart do shadcn e a aba Análise | Proposto | 2026-12-04 |
+| [0018](0018-mcp-com-tools-geradas-do-openapi.md) | MCP com tools geradas do OpenAPI, schema e query read-only | Proposto | 2026-12-04 |
