@@ -64,7 +64,7 @@ fn installment(name: &str, label: (i64, i64)) -> impl Fn(&Value) -> bool {
     let name = name.to_owned();
     move |item: &Value| {
         item["name"] == name.as_str()
-            && item["installment"] == json!({"number": label.0, "total": label.1})
+            && item["installment"] == json!({"number": label.0, "total": label.1, "prepaid": 0})
     }
 }
 
@@ -303,7 +303,10 @@ async fn installment_patch_and_delete_whole_purchase() {
     assert_eq!(status, StatusCode::OK);
     let december = &month(&app, "2026-12").await["expenses"][0];
     assert_eq!(december["amount_cents"], 9_990);
-    assert_eq!(december["installment"], json!({"number": 1, "total": 4}));
+    assert_eq!(
+        december["installment"],
+        json!({"number": 1, "total": 4, "prepaid": 0})
+    );
     assert!(names(&month(&app, "2027-04").await, "expenses").is_empty());
 
     let (status, _) = send(
@@ -320,7 +323,7 @@ async fn installment_patch_and_delete_whole_purchase() {
     assert!(names(&month(&app, "2026-12").await, "expenses").is_empty());
     assert_eq!(
         month(&app, "2027-04").await["expenses"][0]["installment"],
-        json!({"number": 4, "total": 4})
+        json!({"number": 4, "total": 4, "prepaid": 0})
     );
 
     send(
@@ -633,6 +636,227 @@ async fn unknown_id_returns_404() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
         assert_eq!(error["message"], "Lançamento não encontrado.");
     }
+}
+
+async fn notebook(app: &Router) -> i64 {
+    create(
+        app,
+        "/api/expenses",
+        expense(
+            "installment",
+            "Notebook",
+            45_000,
+            json!({"start_month": "2026-12", "installments": 12}),
+        ),
+    )
+    .await
+}
+
+fn prepayment(month: &str, count: i64, discount_cents: i64) -> Option<Value> {
+    Some(json!({"month": month, "count": count, "discount_cents": discount_cents}))
+}
+
+#[tokio::test]
+async fn prepayment_changes_month_view_and_can_be_undone() {
+    let app = test_app().await;
+    let id = notebook(&app).await;
+    let (status, created) = send(
+        &app,
+        "POST",
+        &format!("/api/expenses/{id}/prepayments"),
+        prepayment("2027-02", 4, 4_000),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["expense_id"], id);
+    assert_eq!(created["month"], "2027-02");
+    let prepayment_id = created["id"].as_i64().unwrap();
+
+    let february = month(&app, "2027-02").await;
+    let item = &february["expenses"][0];
+    assert_eq!(
+        item["installment"],
+        json!({"number": 3, "total": 12, "prepaid": 4})
+    );
+    assert_eq!(
+        item["prepayment"],
+        json!({"id": prepayment_id, "count": 4, "discount_cents": 4_000, "amount_cents": 176_000})
+    );
+    assert_eq!(february["summary"]["spent_cents"], 221_000);
+    let march = &month(&app, "2027-03").await["expenses"][0];
+    assert_eq!(
+        march["installment"],
+        json!({"number": 4, "total": 12, "prepaid": 4})
+    );
+    assert_eq!(march["prepayment"], Value::Null);
+    assert_eq!(
+        month(&app, "2027-07").await["expenses"][0]["installment"]["number"],
+        8
+    );
+    assert!(names(&month(&app, "2027-08").await, "expenses").is_empty());
+
+    let (status, _) = send(
+        &app,
+        "DELETE",
+        &format!("/api/prepayments/{prepayment_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let february = month(&app, "2027-02").await;
+    assert_eq!(february["expenses"][0]["prepayment"], Value::Null);
+    assert_eq!(february["summary"]["spent_cents"], 45_000);
+    assert!(month(&app, "2027-08").await["expenses"][0]["installment"].is_object());
+}
+
+#[tokio::test]
+async fn prepayment_validation_returns_422() {
+    let app = test_app().await;
+    let id = notebook(&app).await;
+    let one_off = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "one_off",
+            "Mercado",
+            23_040,
+            json!({"month": "2027-02", "date": "2027-02-01"}),
+        ),
+    )
+    .await;
+    let uri = format!("/api/expenses/{id}/prepayments");
+    create(&app, &uri, prepayment("2027-05", 2, 0).unwrap()).await;
+    let no_installment = "Não há parcela desta compra neste mês.";
+    let cases = [
+        (one_off, prepayment("2027-02", 1, 0), no_installment),
+        (id, prepayment("2026-11", 1, 0), no_installment),
+        (id, prepayment("2027-12", 1, 0), no_installment),
+        (
+            id,
+            prepayment("2027-02", 0, 0),
+            "A quantidade deve ser pelo menos 1.",
+        ),
+        (
+            id,
+            prepayment("2027-02", 10, 0),
+            "Não sobram parcelas suficientes para antecipar.",
+        ),
+        (
+            id,
+            prepayment("2027-02", i64::MAX, 0),
+            "Não sobram parcelas suficientes para antecipar.",
+        ),
+        (
+            id,
+            prepayment("2027-02", 1, -1),
+            "O desconto deve ser entre zero e o valor antecipado.",
+        ),
+        (
+            id,
+            prepayment("2027-02", 1, 45_000),
+            "O desconto deve ser entre zero e o valor antecipado.",
+        ),
+        (
+            id,
+            prepayment("2027-05", 1, 0),
+            "Já existe uma antecipação desta compra neste mês.",
+        ),
+        (
+            id,
+            prepayment("2027-02", 6, 0),
+            "Uma antecipação planejada depois deixaria de caber.",
+        ),
+        (
+            id,
+            prepayment("2027-13", 1, 0),
+            "Mês inválido: use AAAA-MM.",
+        ),
+    ];
+    for (expense_id, body, message) in cases {
+        let uri = format!("/api/expenses/{expense_id}/prepayments");
+        assert_422(&app, "POST", &uri, body, message).await;
+    }
+
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/expenses/99/prepayments",
+            prepayment("2027-02", 1, 0),
+        ),
+        ("DELETE", "/api/prepayments/99", None),
+    ] {
+        let (status, _) = send(&app, method, uri, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn installment_with_prepayment_blocks_changing_installments() {
+    let app = test_app().await;
+    let id = notebook(&app).await;
+    create(
+        &app,
+        &format!("/api/expenses/{id}/prepayments"),
+        prepayment("2027-02", 4, 4_000).unwrap(),
+    )
+    .await;
+    let uri = format!("/api/expenses/{id}?month=2027-02");
+    let update = |patch: Value| {
+        let mut body = json!({"name": "Notebook", "amount_cents": 45_000, "payment": "credit", "category_id": 9});
+        body.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        Some(body)
+    };
+    let message = "Desfaça as antecipações antes de mudar as parcelas.";
+    assert_422(
+        &app,
+        "PATCH",
+        &uri,
+        update(json!({"installments": 10})),
+        message,
+    )
+    .await;
+    assert_422(
+        &app,
+        "PATCH",
+        &uri,
+        update(json!({"start_month": "2027-01"})),
+        message,
+    )
+    .await;
+    assert_422(
+        &app,
+        "PATCH",
+        &uri,
+        update(json!({"amount_cents": 1_000})),
+        "O desconto deve ser entre zero e o valor antecipado.",
+    )
+    .await;
+    assert_422(
+        &app,
+        "PATCH",
+        &uri,
+        update(json!({"amount_cents": i64::MAX})),
+        "O desconto deve ser entre zero e o valor antecipado.",
+    )
+    .await;
+
+    let unchanged = json!({"installments": 12, "start_month": "2026-12", "amount_cents": 50_000});
+    let (status, _) = send(&app, "PATCH", &uri, update(unchanged)).await;
+    assert_eq!(status, StatusCode::OK);
+    let february = &month(&app, "2027-02").await["expenses"][0];
+    assert_eq!(february["prepayment"]["amount_cents"], 196_000);
+
+    let (status, _) = send(&app, "DELETE", &uri, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(names(&month(&app, "2027-02").await, "expenses").is_empty());
+    // O SQLite reusa o id da compra apagada: sem o cascade, a antecipação voltaria.
+    assert_eq!(notebook(&app).await, id);
+    assert_eq!(
+        month(&app, "2027-02").await["expenses"][0]["prepayment"],
+        Value::Null
+    );
 }
 
 #[tokio::test]

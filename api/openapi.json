@@ -173,6 +173,62 @@
         }
       }
     },
+    "/api/expenses/{id}/prepayments": {
+      "post": {
+        "summary": "Antecipa as últimas parcelas do parcelamento no mês (ADR 0012).",
+        "operationId": "create_prepayment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepaymentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Prepayment"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/goals/{month}": {
       "put": {
         "summary": "Define a meta de poupança do mês em diante.",
@@ -392,6 +448,35 @@
           }
         }
       }
+    },
+    "/api/prepayments/{id}": {
+      "delete": {
+        "summary": "Desfaz a antecipação.",
+        "operationId": "delete_prepayment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -510,6 +595,16 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/InstallmentNumber"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "prepayment": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PrepaymentInMonth"
                   },
                   {
                     "type": "null"
@@ -794,12 +889,18 @@
         "description": "Parcela k de N exibida no mês.",
         "required": [
           "number",
-          "total"
+          "total",
+          "prepaid"
         ],
         "properties": {
           "number": {
             "type": "integer",
             "format": "int64"
+          },
+          "prepaid": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Parcelas antecipadas (as últimas) em meses até este."
           },
           "total": {
             "type": "integer",
@@ -879,6 +980,90 @@
           "credit",
           "debit"
         ]
+      },
+      "Prepayment": {
+        "type": "object",
+        "description": "Antecipação de `count` parcelas de uma compra no mês, com desconto (ADR 0012).",
+        "required": [
+          "id",
+          "expense_id",
+          "month",
+          "count",
+          "discount_cents"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "discount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expense_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "month": {
+            "type": "string",
+            "example": "2027-02"
+          }
+        }
+      },
+      "PrepaymentInMonth": {
+        "type": "object",
+        "description": "Antecipação feita no mês: `amount_cents` = `count` × parcela − desconto.",
+        "required": [
+          "id",
+          "count",
+          "discount_cents",
+          "amount_cents"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "discount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PrepaymentInput": {
+        "type": "object",
+        "description": "Antecipação de `count` parcelas (as últimas) da compra no mês, com desconto.",
+        "required": [
+          "month",
+          "count",
+          "discount_cents"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "discount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "month": {
+            "type": "string",
+            "example": "2027-02"
+          }
+        }
       }
     }
   }

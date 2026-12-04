@@ -145,11 +145,33 @@ pub struct Expense {
     pub installments: Option<i64>,
 }
 
+/// Antecipação de `count` parcelas de uma compra no mês, com desconto (ADR 0012).
+#[derive(Clone, Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct Prepayment {
+    pub id: i64,
+    pub expense_id: i64,
+    #[schema(value_type = String, example = "2027-02")]
+    pub month: Month,
+    pub count: i64,
+    pub discount_cents: i64,
+}
+
 /// Parcela k de N exibida no mês.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
 pub struct InstallmentNumber {
     pub number: i64,
     pub total: i64,
+    /// Parcelas antecipadas (as últimas) em meses até este.
+    pub prepaid: i64,
+}
+
+/// Antecipação feita no mês: `amount_cents` = `count` × parcela − desconto.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+pub struct PrepaymentInMonth {
+    pub id: i64,
+    pub count: i64,
+    pub discount_cents: i64,
+    pub amount_cents: i64,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -157,6 +179,7 @@ pub struct ExpenseInMonth {
     #[serde(flatten)]
     pub expense: Expense,
     pub installment: Option<InstallmentNumber>,
+    pub prepayment: Option<PrepaymentInMonth>,
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -198,6 +221,44 @@ pub fn installment_number(start: Month, total: i64, month: Month) -> Option<i64>
     (1..=total).contains(&k).then_some(k)
 }
 
+/// Parcelas antecipadas nos meses que satisfazem `when`.
+fn prepaid_count(prepayments: &[Prepayment], when: impl Fn(Month) -> bool) -> i64 {
+    prepayments
+        .iter()
+        .filter(|p| when(p.month))
+        .map(|p| p.count)
+        .sum()
+}
+
+/// Número k da parcela no mês, sem as últimas já antecipadas em meses anteriores.
+pub fn effective_installment(
+    start: Month,
+    total: i64,
+    prepayments: &[Prepayment],
+    month: Month,
+) -> Option<i64> {
+    let k = installment_number(start, total, month)?;
+    (k <= total - prepaid_count(prepayments, |m| m < month)).then_some(k)
+}
+
+/// Quantas parcelas sobram depois da do mês (o máximo para antecipar nele), ou `None` sem parcela.
+pub fn prepayable(
+    start: Month,
+    total: i64,
+    prepayments: &[Prepayment],
+    month: Month,
+) -> Option<i64> {
+    let k = effective_installment(start, total, prepayments, month)?;
+    Some(total - prepaid_count(prepayments, |m| m < month) - k)
+}
+
+/// Cada antecipação do conjunto ainda cabe, considerando as de meses anteriores a ela.
+pub fn prepayments_fit(start: Month, total: i64, prepayments: &[Prepayment]) -> bool {
+    prepayments
+        .iter()
+        .all(|p| prepayable(start, total, prepayments, p.month).is_some_and(|max| p.count <= max))
+}
+
 pub fn income_applies(income: &Income, month: Month) -> bool {
     match income.kind {
         IncomeKind::Variable => income.month == Some(month),
@@ -207,8 +268,13 @@ pub fn income_applies(income: &Income, month: Month) -> bool {
     }
 }
 
-/// O gasto como aparece no mês, ou `None` se ele não cai no mês.
-pub fn expense_for_month(expense: &Expense, month: Month) -> Option<ExpenseInMonth> {
+/// O gasto como aparece no mês, ou `None` se ele não cai no mês. `prepayments` são as
+/// antecipações da compra.
+pub fn expense_for_month(
+    expense: &Expense,
+    prepayments: &[Prepayment],
+    month: Month,
+) -> Option<ExpenseInMonth> {
     let installment = match expense.kind {
         ExpenseKind::OneOff => (expense.month == Some(month)).then_some(None)?,
         ExpenseKind::Recurring | ExpenseKind::Estimate => {
@@ -216,13 +282,28 @@ pub fn expense_for_month(expense: &Expense, month: Month) -> Option<ExpenseInMon
         }
         ExpenseKind::Installment => {
             let total = expense.installments?;
-            let number = installment_number(expense.start_month?, total, month)?;
-            Some(InstallmentNumber { number, total })
+            let number = effective_installment(expense.start_month?, total, prepayments, month)?;
+            let prepaid = prepaid_count(prepayments, |m| m <= month);
+            Some(InstallmentNumber {
+                number,
+                total,
+                prepaid,
+            })
         }
     };
+    let prepayment = installment.and_then(|_| {
+        let p = prepayments.iter().find(|p| p.month == month)?;
+        Some(PrepaymentInMonth {
+            id: p.id,
+            count: p.count,
+            discount_cents: p.discount_cents,
+            amount_cents: p.count * expense.amount_cents - p.discount_cents,
+        })
+    });
     Some(ExpenseInMonth {
         expense: expense.clone(),
         installment,
+        prepayment,
     })
 }
 
@@ -242,7 +323,10 @@ pub fn summarize(
     savings_goal_cents: i64,
 ) -> MonthSummary {
     let income_cents = incomes.iter().map(|income| income.amount_cents).sum();
-    let spent_cents = expenses.iter().map(|e| e.expense.amount_cents).sum();
+    let spent_cents = expenses
+        .iter()
+        .map(|e| e.expense.amount_cents + e.prepayment.map_or(0, |p| p.amount_cents))
+        .sum();
     let limit_cents = income_cents - savings_goal_cents;
     MonthSummary {
         income_cents,
@@ -258,6 +342,7 @@ pub fn month_view(
     month: Month,
     incomes: &[Income],
     expenses: &[Expense],
+    prepayments: &[Prepayment],
     goals: &[Goal],
 ) -> MonthView {
     let incomes: Vec<Income> = incomes
@@ -267,7 +352,14 @@ pub fn month_view(
         .collect();
     let expenses: Vec<ExpenseInMonth> = expenses
         .iter()
-        .filter_map(|expense| expense_for_month(expense, month))
+        .filter_map(|expense| {
+            let own: Vec<Prepayment> = prepayments
+                .iter()
+                .filter(|p| p.expense_id == expense.id)
+                .cloned()
+                .collect();
+            expense_for_month(expense, &own, month)
+        })
         .collect();
     let summary = summarize(&incomes, &expenses, savings_goal_for(goals, month));
     MonthView {
@@ -387,6 +479,7 @@ mod tests {
                 installments: None,
             },
             installment: None,
+            prepayment: None,
         }
     }
 
@@ -410,6 +503,105 @@ mod tests {
                 remaining_cents: 751_530,
             }
         );
+    }
+
+    fn notebook() -> Expense {
+        Expense {
+            installments: Some(12),
+            start_month: Some(m("2026-12")),
+            ..spent(ExpenseKind::Installment, 45_000).expense
+        }
+    }
+
+    fn prepayment(month: &str, count: i64, discount_cents: i64) -> Prepayment {
+        Prepayment {
+            id: 1,
+            expense_id: 1,
+            month: m(month),
+            count,
+            discount_cents,
+        }
+    }
+
+    #[test]
+    fn installments_shrink_after_prepayment() {
+        let prepayments = [prepayment("2027-02", 4, 4_000)];
+        let shown = |month: &str| expense_for_month(&notebook(), &prepayments, m(month));
+
+        let before = shown("2027-01").unwrap();
+        assert_eq!(
+            before.installment,
+            Some(InstallmentNumber {
+                number: 2,
+                total: 12,
+                prepaid: 0
+            })
+        );
+        assert_eq!(before.prepayment, None);
+
+        let at = shown("2027-02").unwrap();
+        assert_eq!(
+            at.installment,
+            Some(InstallmentNumber {
+                number: 3,
+                total: 12,
+                prepaid: 4
+            })
+        );
+        assert_eq!(
+            at.prepayment,
+            Some(PrepaymentInMonth {
+                id: 1,
+                count: 4,
+                discount_cents: 4_000,
+                amount_cents: 176_000,
+            })
+        );
+
+        for (month, number) in [("2027-03", 4), ("2027-07", 8)] {
+            let after = shown(month).unwrap();
+            assert_eq!(after.installment.unwrap().number, number, "{month}");
+            assert_eq!(after.installment.unwrap().prepaid, 4, "{month}");
+            assert_eq!(after.prepayment, None, "{month}");
+        }
+        assert!(shown("2027-08").is_none());
+        assert!(shown("2027-11").is_none());
+    }
+
+    #[test]
+    fn prepayments_fit_validates_whole_set() {
+        let (start, total) = (m("2026-12"), 12);
+        let fits = |set: &[Prepayment]| prepayments_fit(start, total, set);
+        assert!(fits(&[]));
+        assert!(fits(&[prepayment("2027-02", 9, 0)]));
+        assert!(!fits(&[prepayment("2027-02", 10, 0)]));
+        assert!(!fits(&[prepayment("2026-11", 1, 0)]));
+        assert!(!fits(&[prepayment("2027-11", 1, 0)]));
+        assert!(fits(&[
+            prepayment("2027-02", 4, 0),
+            prepayment("2027-04", 3, 0)
+        ]));
+        assert!(!fits(&[
+            prepayment("2027-04", 3, 0),
+            prepayment("2027-02", 5, 0)
+        ]));
+        assert!(!fits(&[
+            prepayment("2027-07", 1, 0),
+            prepayment("2027-02", 5, 0)
+        ]));
+        assert_eq!(prepayable(start, total, &[], m("2027-02")), Some(9));
+        assert_eq!(
+            prepayable(start, total, &[prepayment("2027-02", 4, 0)], m("2027-03")),
+            Some(4)
+        );
+        assert_eq!(prepayable(start, total, &[], m("2027-12")), None);
+    }
+
+    #[test]
+    fn summary_counts_prepayment() {
+        let prepayments = [prepayment("2027-02", 4, 4_000)];
+        let expenses = [expense_for_month(&notebook(), &prepayments, m("2027-02")).unwrap()];
+        assert_eq!(summarize(&[], &expenses, 0).spent_cents, 221_000);
     }
 
     #[test]

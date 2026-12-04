@@ -5,7 +5,7 @@ use std::str::FromStr;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteExecutor, SqliteJournalMode, SqlitePoolOptions};
 
-use crate::domain::{Category, Expense, Goal, Income, Month};
+use crate::domain::{Category, Expense, Goal, Income, Month, Prepayment};
 
 /// Abre o banco e aplica as migrations. Uma conexão só: o app é de uma pessoa, e o
 /// SQLite em memória dos testes só existe dentro da conexão que o criou.
@@ -184,4 +184,46 @@ pub async fn delete_expense(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Erro
         .execute(pool)
         .await?;
     Ok(())
+}
+
+pub async fn list_prepayments(pool: &SqlitePool) -> Result<Vec<Prepayment>, sqlx::Error> {
+    sqlx::query_as("SELECT * FROM installment_prepayments ORDER BY month")
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn list_prepayments_of(
+    pool: &SqlitePool,
+    expense_id: i64,
+) -> Result<Vec<Prepayment>, sqlx::Error> {
+    sqlx::query_as("SELECT * FROM installment_prepayments WHERE expense_id = ? ORDER BY month")
+        .bind(expense_id)
+        .fetch_all(pool)
+        .await
+}
+
+/// Grava uma antecipação nova (o `id` recebido é ignorado) e devolve com o `id` gerado.
+pub async fn insert_prepayment(
+    pool: &SqlitePool,
+    prepayment: &Prepayment,
+) -> Result<Prepayment, sqlx::Error> {
+    sqlx::query_as(
+        "INSERT INTO installment_prepayments (expense_id, month, count, discount_cents)
+         VALUES (?, ?, ?, ?) RETURNING *",
+    )
+    .bind(prepayment.expense_id)
+    .bind(prepayment.month.to_string())
+    .bind(prepayment.count)
+    .bind(prepayment.discount_cents)
+    .fetch_one(pool)
+    .await
+}
+
+/// Apaga a antecipação; devolve se ela existia.
+pub async fn delete_prepayment(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM installment_prepayments WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
 }

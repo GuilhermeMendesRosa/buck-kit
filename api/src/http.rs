@@ -13,7 +13,7 @@ use utoipa_axum::routes;
 use crate::db;
 use crate::domain::{
     self, Category, Expense, ExpenseKind, Income, IncomeKind, Month, MonthView, Payment,
-    SeriesChange, split_series_at,
+    Prepayment, SeriesChange, prepayable, prepayments_fit, split_series_at,
 };
 
 #[derive(OpenApi)]
@@ -32,6 +32,8 @@ pub fn router() -> OpenApiRouter<SqlitePool> {
         .routes(routes!(update_income, delete_income))
         .routes(routes!(create_expense))
         .routes(routes!(update_expense, delete_expense))
+        .routes(routes!(create_prepayment))
+        .routes(routes!(delete_prepayment))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -191,8 +193,15 @@ async fn get_month(
     let month = parse_month(&month)?;
     let incomes = db::list_incomes(&pool).await?;
     let expenses = db::list_expenses(&pool).await?;
+    let prepayments = db::list_prepayments(&pool).await?;
     let goals = db::list_goals(&pool).await?;
-    Ok(Json(domain::month_view(month, &incomes, &expenses, &goals)))
+    Ok(Json(domain::month_view(
+        month,
+        &incomes,
+        &expenses,
+        &prepayments,
+        &goals,
+    )))
 }
 
 #[utoipa::path(get, path = "/api/categories", responses((status = 200, body = Vec<Category>)))]
@@ -496,6 +505,7 @@ async fn update_expense(
         category_id: input.category_id,
         ..old.clone()
     };
+    ensure_prepayments_still_fit(&pool, &old, &input).await?;
     let saved = match (old.kind, old.start_month) {
         (ExpenseKind::Recurring | ExpenseKind::Estimate, Some(start)) => {
             let change = series_change(start, old.end_month, at)?;
@@ -508,6 +518,37 @@ async fn update_expense(
         }
     };
     Ok(Json(saved))
+}
+
+/// Parcelamento com antecipações: não muda início nem N, e o desconto de cada uma continua
+/// cabendo no novo valor da parcela.
+async fn ensure_prepayments_still_fit(
+    pool: &SqlitePool,
+    old: &Expense,
+    input: &ExpenseUpdate,
+) -> ApiResult<()> {
+    if old.kind != ExpenseKind::Installment {
+        return Ok(());
+    }
+    let prepayments = db::list_prepayments_of(pool, old.id).await?;
+    if !prepayments.is_empty() && changes_installments(old, input)? {
+        return Err(ApiError::Validation(
+            "Desfaça as antecipações antes de mudar as parcelas.",
+        ));
+    }
+    for p in &prepayments {
+        valid_discount(p.count, input.amount_cents, p.discount_cents)?;
+    }
+    Ok(())
+}
+
+/// A edição do parcelamento muda o início ou o número de parcelas.
+fn changes_installments(old: &Expense, input: &ExpenseUpdate) -> ApiResult<bool> {
+    let start = optional_month(input.start_month.clone())?;
+    Ok(start.is_some_and(|start| old.start_month != Some(start))
+        || input
+            .installments
+            .is_some_and(|n| old.installments != Some(n)))
 }
 
 /// Parcelamento (`start_month`, `installments`) ou pontual (`month`, `date`): campo ausente
@@ -589,4 +630,112 @@ async fn delete_expense(
         }
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Antecipação de `count` parcelas (as últimas) da compra no mês, com desconto.
+#[derive(Deserialize, ToSchema)]
+pub struct PrepaymentInput {
+    #[schema(example = "2027-02")]
+    pub month: String,
+    pub count: i64,
+    pub discount_cents: i64,
+}
+
+/// Antecipa as últimas parcelas do parcelamento no mês (ADR 0012).
+#[utoipa::path(
+    post,
+    path = "/api/expenses/{id}/prepayments",
+    params(("id" = i64, Path)),
+    request_body = PrepaymentInput,
+    responses(
+        (status = 201, body = Prepayment),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn create_prepayment(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Json(input): Json<PrepaymentInput>,
+) -> ApiResult<(StatusCode, Json<Prepayment>)> {
+    let expense = find_expense(&pool, id).await?;
+    let new = Prepayment {
+        id: 0,
+        expense_id: id,
+        month: parse_month(&input.month)?,
+        count: input.count,
+        discount_cents: input.discount_cents,
+    };
+    let mut prepayments = db::list_prepayments_of(&pool, id).await?;
+    let (start, total) = validate_prepayment(&expense, &prepayments, &new)?;
+    prepayments.push(new.clone());
+    if !prepayments_fit(start, total, &prepayments) {
+        return Err(ApiError::Validation(
+            "Uma antecipação planejada depois deixaria de caber.",
+        ));
+    }
+    let saved = db::insert_prepayment(&pool, &new).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+/// Regras da antecipação nova, olhando só as antecipações de meses anteriores a ela. Devolve o
+/// início e o N da compra.
+fn validate_prepayment(
+    expense: &Expense,
+    existing: &[Prepayment],
+    new: &Prepayment,
+) -> ApiResult<(Month, i64)> {
+    let no_installment = ApiError::Validation("Não há parcela desta compra neste mês.");
+    let (ExpenseKind::Installment, Some(start), Some(total)) =
+        (expense.kind, expense.start_month, expense.installments)
+    else {
+        return Err(no_installment);
+    };
+    if new.count < 1 {
+        return Err(ApiError::Validation("A quantidade deve ser pelo menos 1."));
+    }
+    if existing.iter().any(|p| p.month == new.month) {
+        return Err(ApiError::Validation(
+            "Já existe uma antecipação desta compra neste mês.",
+        ));
+    }
+    let max = prepayable(start, total, existing, new.month).ok_or(no_installment)?;
+    if new.count > max {
+        return Err(ApiError::Validation(
+            "Não sobram parcelas suficientes para antecipar.",
+        ));
+    }
+    valid_discount(new.count, expense.amount_cents, new.discount_cents)?;
+    Ok((start, total))
+}
+
+/// Desconto de zero até o valor antecipado (`count` × parcela), exclusive. Valor antecipado que
+/// estoura `i64` também é recusado.
+fn valid_discount(count: i64, amount_cents: i64, discount_cents: i64) -> ApiResult<()> {
+    let prepaid_cents = count.checked_mul(amount_cents);
+    if prepaid_cents.is_some_and(|cents| (0..cents).contains(&discount_cents)) {
+        Ok(())
+    } else {
+        Err(ApiError::Validation(
+            "O desconto deve ser entre zero e o valor antecipado.",
+        ))
+    }
+}
+
+/// Desfaz a antecipação.
+#[utoipa::path(
+    delete,
+    path = "/api/prepayments/{id}",
+    params(("id" = i64, Path)),
+    responses((status = 204), (status = 404, body = ErrorBody))
+)]
+async fn delete_prepayment(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    if db::delete_prepayment(&pool, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
 }
