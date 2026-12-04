@@ -37,4 +37,4 @@ O objetivo é que qualquer pessoa — ou agente de IA — entenda **por que** o 
 | [0010](0010-bibliotecas-do-web-app.md) | Bibliotecas do web app | Proposto | 2026-12-03 |
 | [0011](0011-meses-implicitos-e-series.md) | Meses implícitos, séries e meta de poupança herdada | Proposto | 2026-12-03 |
 | [0012](0012-antecipacao-de-parcelas.md) | Antecipação de parcelas | Aceito | 2026-12-04 |
-| [0013](0013-variaveis-liberadas-e-gasto-planejado.md) | Entradas variáveis liberadas e gasto planejado | Proposto | 2026-12-04 |
+| [0013](0013-variaveis-liberadas-e-gasto-planejado.md) | Entradas variáveis liberadas e gasto planejado | Aceito | 2026-12-04 |

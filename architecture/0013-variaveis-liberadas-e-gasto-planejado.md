@@ -1,6 +1,6 @@
 # 0013. Entradas variáveis liberadas e gasto planejado
 
-- **Status:** Proposto
+- **Status:** Aceito
 - **Data:** 2026-12-04
 - **Substitui:** a linha "Balanço" do [0011](0011-meses-implicitos-e-series.md)
 - **Substituído por:** —
