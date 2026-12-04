@@ -3,6 +3,7 @@
 # (ci-deploy.sh) e todo dia às 03:30 UTC (/etc/cron.d/buck-kit). Guarda 14 dias.
 set -euo pipefail
 umask 077
+cd /  # sudo -u buck-kit herda um cwd que ele não lê (/root, /home/deploy) e o find falha
 db=/var/lib/buck-kit/buck-kit.db
 dir=/var/backups/buck-kit
 
