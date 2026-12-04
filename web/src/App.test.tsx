@@ -181,11 +181,22 @@ const expense = (
   fields: Partial<Schemas["ExpenseInMonth"]> & Pick<Schemas["ExpenseInMonth"], "kind" | "name" | "amount_cents">,
 ): Schemas["ExpenseInMonth"] => ({ id: 1, payment: "credit", category_id: 17, ...fields })
 
+const notebook = expense({
+  id: 30, kind: "installment", name: "Notebook", amount_cents: 45_000,
+  start_month: "2026-10", installments: 12, installment: { number: 3, total: 12, prepaid: 0 },
+})
+
+const prepaidNotebook = expense({
+  ...notebook,
+  installment: { number: 3, total: 12, prepaid: 4 },
+  prepayment: { id: 7, count: 4, discount_cents: 4_000, amount_cents: 176_000 },
+})
+
 const withExpenses: Schemas["MonthView"] = {
   ...december,
   expenses: [
     expense({ id: 10, kind: "recurring", name: "Academia", amount_cents: 12_990, category_id: 7, start_month: "2025-01" }),
-    expense({ id: 11, kind: "installment", name: "Pneus", amount_cents: 31_250, category_id: 2, start_month: "2026-11", installments: 4, installment: { number: 2, total: 4 } }),
+    expense({ id: 11, kind: "installment", name: "Pneus", amount_cents: 31_250, category_id: 2, start_month: "2026-11", installments: 4, installment: { number: 2, total: 4, prepaid: 0 } }),
     expense({ id: 12, kind: "one_off", name: "Farmácia", amount_cents: 4_870, payment: "debit", month: "2026-12", date: "2026-12-02" }),
     expense({ id: 13, kind: "one_off", name: "Cashback", amount_cents: -1_530, month: "2026-12", date: "2026-12-01" }),
     expense({ id: 14, kind: "estimate", name: "Mercado", amount_cents: 40_000, category_id: 6, start_month: "2026-12" }),
@@ -468,11 +479,102 @@ describe("Edição e erros", () => {
     expect(server.calls.find((c) => c.method === "DELETE")?.path).toBe("/api/expenses/11")
   })
 
+  it("antecipa parcelas pelo diálogo e mostra na linha", async () => {
+    const user = userEvent.setup()
+    let posts = 0
+    const server = renderApp({
+      "GET /api/months/2026-12": () => [
+        200,
+        { ...withExpenses, expenses: [...withExpenses.expenses, posts > 1 ? prepaidNotebook : notebook] },
+      ],
+      "POST /api/expenses/30/prepayments": () =>
+        ++posts === 1
+          ? [422, { message: "Não sobram parcelas suficientes para antecipar." }]
+          : [201, { id: 7, expense_id: 30, month: "2026-12", count: 4, discount_cents: 4_000 }],
+    })
+    await openExpenses(user, /Parcelamento/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Notebook" }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    expect(dialog).toHaveTextContent("Antecipar parcelas em Dezembro/26")
+    expect(dialog).not.toHaveTextContent("Você paga")
+    await user.type(within(dialog).getByLabelText("Quantas"), "4")
+    await user.type(within(dialog).getByLabelText("Desconto"), "40,00")
+    expect(dialog).toHaveTextContent(
+      "Você paga R$ 1.760,00 em vez de R$ 1.800,00. A última parcela passa para Maio/27. Dá para antecipar até 9.",
+    )
+
+    await user.click(within(dialog).getByRole("button", { name: "Antecipar" }))
+    expect(await screen.findByText("Antecipação não salva")).toBeInTheDocument()
+    expect(screen.getByText("Não sobram parcelas suficientes para antecipar.")).toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Editar parcelamento" })).toBeInTheDocument()
+
+    await user.type(within(dialog).getByLabelText("Desconto"), "{Enter}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.some((c) => c.method === "PATCH")).toBe(false)
+    expect(server.calls.filter((c) => c.method === "POST").at(-1)?.body).toEqual({
+      month: "2026-12",
+      count: 4,
+      discount_cents: 4_000,
+    })
+
+    const panel = screen.getByRole("tabpanel", { name: /Parcelamento/ })
+    expect(await within(panel).findByText("+4 antecipadas · −R$ 40,00")).toBeInTheDocument()
+    const row = within(panel).getByText("Notebook", { selector: "td" }).closest("tr") as HTMLElement
+    expect(within(row).getByText("R$ 2.210,00")).toBeInTheDocument()
+    const footer = within(panel).getByText("Total parcelado no mês").closest("tr") as HTMLElement
+    expect(within(footer).getByText("R$ 2.522,50")).toBeInTheDocument()
+    expect(within(panel).getByText("3 de 12 · +4 antecipadas, crédito")).toBeInTheDocument()
+  })
+
+  it("desfaz a antecipação do mês", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": { ...withExpenses, expenses: [prepaidNotebook] },
+      "DELETE /api/prepayments/7": () => [204],
+    })
+    await openExpenses(user, /Parcelamento/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Notebook" }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    expect(dialog).toHaveTextContent("A última parcela cai em Maio/27.")
+    expect(dialog).toHaveTextContent("Antecipação em Dezembro/26")
+    expect(dialog).toHaveTextContent("4 parcelas com R$ 40,00 de desconto: R$ 1.760,00.")
+    expect(within(dialog).queryByLabelText("Quantas")).not.toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole("button", { name: "Desfazer antecipação" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "DELETE")?.path).toBe("/api/prepayments/7")
+  })
+
+  it("antecipar desconta as já antecipadas e só aceita quantidade a partir de 1", async () => {
+    const user = userEvent.setup()
+    const almostDone = expense({
+      ...notebook,
+      start_month: "2026-05",
+      installment: { number: 8, total: 12, prepaid: 3 },
+    })
+    renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [almostDone] } })
+    await openExpenses(user, /Parcelamento/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Notebook" }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    expect(dialog).toHaveTextContent("Antecipar parcelas em Dezembro/26")
+    const quantity = within(dialog).getByLabelText("Quantas")
+    await user.type(quantity, "0")
+    expect(dialog).not.toHaveTextContent("Você paga")
+    await user.clear(quantity)
+    await user.type(quantity, "1")
+    expect(dialog).toHaveTextContent(
+      "Você paga R$ 450,00 em vez de R$ 450,00. A última parcela passa para Dezembro/26. Dá para antecipar até 1.",
+    )
+  })
+
   it("parcelamento que não cai no mês da tela avisa no diálogo", async () => {
     const user = userEvent.setup()
     const old = expense({
       id: 30, kind: "installment", name: "Notebook", amount_cents: 50_000,
-      start_month: "2025-01", installments: 24, installment: { number: 24, total: 24 },
+      start_month: "2025-01", installments: 24, installment: { number: 24, total: 24, prepaid: 0 },
     })
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [old] } })
     await openExpenses(user, /Parcelamento/)
@@ -603,7 +705,7 @@ describe("Valores e totais", () => {
     const user = userEvent.setup()
     const old = expense({
       id: 30, kind: "installment", name: "Notebook", amount_cents: 50_000,
-      start_month: "2025-01", installments: 24, installment: { number: 24, total: 24 },
+      start_month: "2025-01", installments: 24, installment: { number: 24, total: 24, prepaid: 0 },
     })
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [old] } })
     await screen.findByText(/Ainda dá pra gastar/)
@@ -615,6 +717,7 @@ describe("Valores e totais", () => {
     expect(dialog).toHaveTextContent(
       "Em Dezembro/26 aparece como 24 de 24. A última parcela cai em Dezembro/26.",
     )
+    expect(dialog).not.toHaveTextContent("Antecipar parcelas")
   })
 
   it("o mês do lançamento oferece 12 meses para trás e 12 para frente", async () => {
@@ -755,11 +858,11 @@ describe("Contrato visual do mockup", () => {
     const user = userEvent.setup()
     const six = expense({
       id: 31, kind: "installment", name: "Sofá", amount_cents: 10_000,
-      start_month: "2026-12", installments: 6, installment: { number: 1, total: 6 },
+      start_month: "2026-12", installments: 6, installment: { number: 1, total: 6, prepaid: 0 },
     })
     const seven = expense({
       id: 32, kind: "installment", name: "TV", amount_cents: 10_000,
-      start_month: "2026-12", installments: 7, installment: { number: 1, total: 7 },
+      start_month: "2026-12", installments: 7, installment: { number: 1, total: 7, prepaid: 0 },
     })
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [...withExpenses.expenses, six, seven] } })
     await screen.findByText(/Ainda dá pra gastar/)
@@ -774,6 +877,24 @@ describe("Contrato visual do mockup", () => {
     expect(pneus[0]).toHaveClass("w-3")
     expect(squares("Sofá")[0]).toHaveClass("w-3")
     expect(squares("TV")[0]).toHaveClass("w-1.5")
+  })
+
+  it("trilha marca as parcelas antecipadas", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [prepaidNotebook] } })
+    await screen.findByText(/Ainda dá pra gastar/)
+    const panel = await goTo(user, /Parcelamento/)
+
+    const row = within(panel).getByText("Notebook", { selector: "td" }).closest("tr") as HTMLElement
+    expect(within(row).getByText("3 de 12")).toBeInTheDocument()
+    const kinds = Array.from(row.querySelectorAll("i")).map((square) =>
+      square.classList.contains("bg-par") ? "paga" : square.classList.contains("outline-par") ? "antecipada" : "falta",
+    )
+    expect(kinds).toEqual([
+      ...Array(3).fill("paga"),
+      ...Array(5).fill("falta"),
+      ...Array(4).fill("antecipada"),
+    ])
   })
 
   it("régua: cada tipo na proporção do limite, sem fatia para tipo zerado", async () => {
@@ -800,7 +921,7 @@ describe("Contrato visual do mockup", () => {
       {
         expenses: [
           expense({ id: 50, kind: "recurring", name: "Aluguel", amount_cents: 6_000, start_month: "2026-12" }),
-          expense({ id: 51, kind: "installment", name: "Bala", amount_cents: 1, start_month: "2026-12", installments: 1, installment: { number: 1, total: 1 } }),
+          expense({ id: 51, kind: "installment", name: "Bala", amount_cents: 1, start_month: "2026-12", installments: 1, installment: { number: 1, total: 1, prepaid: 0 } }),
           expense({ id: 52, kind: "one_off", name: "Cashback", amount_cents: -500, month: "2026-12", date: "2026-12-01" }),
           expense({ id: 53, kind: "estimate", name: "Mercado", amount_cents: 6_000, start_month: "2026-12" }),
         ],

@@ -103,12 +103,19 @@ export const EXPENSE_KINDS: ExpenseKind[] = ["recurring", "installment", "one_of
 /** Total do mês por tipo de gasto. */
 export function kindTotals(expenses: Schemas["ExpenseInMonth"][]): Record<ExpenseKind, number> {
   const totals: Record<ExpenseKind, number> = { recurring: 0, installment: 0, one_off: 0, estimate: 0 }
-  for (const expense of expenses) totals[expense.kind] += expense.amount_cents
+  for (const expense of expenses) totals[expense.kind] += monthCents(expense)
   return totals
 }
 
-export function sumCents(items: { amount_cents: number }[]): number {
-  return items.reduce((total, item) => total + item.amount_cents, 0)
+type Amount = { amount_cents: number; prepayment?: { amount_cents: number } | null }
+
+/** Valor que o lançamento pesa no mês: com a antecipação de parcelas, quando há (ADR 0012). */
+export function monthCents(item: Amount): number {
+  return item.amount_cents + (item.prepayment?.amount_cents ?? 0)
+}
+
+export function sumCents(items: Amount[]): number {
+  return items.reduce((total, item) => total + monthCents(item), 0)
 }
 
 type ApiCall = Promise<{ error?: { message: string }; response: Response }>

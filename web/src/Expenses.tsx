@@ -20,6 +20,7 @@ import {
   formatDay,
   formatMoney,
   kindTotals,
+  monthCents,
   monthLabel,
   sumCents,
   type ExpenseKind,
@@ -219,7 +220,7 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
                   <span className="block text-sm">{item.name}</span>
                   <span className="block text-xs text-muted-foreground">{mobileDetail(item)}</span>
                 </span>
-                <Money cents={item.amount_cents} className="text-sm" />
+                <Money cents={monthCents(item)} className="text-sm" />
               </button>
             </li>
           ))}
@@ -253,14 +254,19 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
             {items.map((item) => (
               <TableRow key={item.id}>
                 <TableCell aria-hidden>{emoji(item.category_id)}</TableCell>
-                <TableCell>{item.name}</TableCell>
+                <TableCell>
+                  {item.name}
+                  {item.prepayment && (
+                    <div className="mt-0.5 text-xs text-muted-foreground">{prepaymentDetail(item.prepayment)}</div>
+                  )}
+                </TableCell>
                 {view.columns.map((column) => (
                   <TableCell key={column} className={column === "Pagamento" ? undefined : "text-muted-foreground"}>
                     <ColumnValue column={column} item={item} />
                   </TableCell>
                 ))}
                 <TableCell className="text-right">
-                  <Money cents={item.amount_cents} />
+                  <Money cents={monthCents(item)} />
                 </TableCell>
                 <TableCell>
                   <Button variant="ghost" size="icon-sm" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>
@@ -301,8 +307,11 @@ function ColumnValue({ column, item }: { column: Column; item: Expense }) {
   }
 }
 
-/** "2 de 4" e a trilha de quadradinhos: pagos (com o do mês) na cor do tipo, o resto em lavanda. */
-function InstallmentTrack({ number, total }: Schemas["InstallmentNumber"]) {
+/**
+ * "2 de 4" e a trilha de quadradinhos: pagos (com o do mês) na cor do tipo, os antecipados (os
+ * últimos) hachurados, o resto em lavanda.
+ */
+function InstallmentTrack({ number, total, prepaid }: Schemas["InstallmentNumber"]) {
   return (
     <div className="flex items-center gap-2 text-foreground">
       <span className="tabular-nums">
@@ -312,7 +321,7 @@ function InstallmentTrack({ number, total }: Schemas["InstallmentNumber"]) {
         {Array.from({ length: total }, (_, i) => (
           <i
             key={i}
-            className={cn("block h-1.5 rounded-sm", total > 6 ? "w-1.5" : "w-3", i < number ? "bg-par" : "bg-secondary")}
+            className={cn("block h-1.5 rounded-sm", total > 6 ? "w-1.5" : "w-3", squareColor(i, number, total - prepaid))}
           />
         ))}
       </span>
@@ -320,9 +329,26 @@ function InstallmentTrack({ number, total }: Schemas["InstallmentNumber"]) {
   )
 }
 
+const PREPAID_SQUARE =
+  "bg-[repeating-linear-gradient(-45deg,var(--color-par)_0_1.5px,transparent_1.5px_3px)] outline outline-par -outline-offset-1"
+
+function squareColor(i: number, number: number, firstPrepaid: number): string {
+  if (i < number) return "bg-par"
+  return i >= firstPrepaid ? PREPAID_SQUARE : "bg-secondary"
+}
+
+/** "+4 antecipadas · −R$ 40,00"; sem desconto, só "+4 antecipadas". */
+function prepaymentDetail({ count, discount_cents }: Schemas["PrepaymentInMonth"]): string {
+  const detail = `+${count} antecipadas`
+  return discount_cents ? `${detail} · ${formatMoney(-discount_cents)}` : detail
+}
+
 function mobileDetail(item: Expense): string {
   const payment = PAYMENT[item.payment].toLowerCase()
   if (item.date) return `${formatDay(item.date)}, ${payment}`
-  if (item.installment) return `${item.installment.number} de ${item.installment.total}, ${payment}`
+  if (item.installment) {
+    const prepaid = item.prepayment ? ` · +${item.prepayment.count} antecipadas` : ""
+    return `${item.installment.number} de ${item.installment.total}${prepaid}, ${payment}`
+  }
   return item.start_month ? `desde ${monthLabel(item.start_month)}, ${payment}` : payment
 }

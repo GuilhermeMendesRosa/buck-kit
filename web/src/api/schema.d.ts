@@ -60,6 +60,23 @@ export interface paths {
         patch: operations["update_expense"];
         trace?: never;
     };
+    "/api/expenses/{id}/prepayments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Antecipa as últimas parcelas do parcelamento no mês (ADR 0012). */
+        post: operations["create_prepayment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/goals/{month}": {
         parameters: {
             query?: never;
@@ -127,6 +144,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/prepayments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Desfaz a antecipação. */
+        delete: operations["delete_prepayment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -168,6 +202,7 @@ export interface components {
         };
         ExpenseInMonth: components["schemas"]["Expense"] & {
             installment?: components["schemas"]["InstallmentNumber"] | null;
+            prepayment?: components["schemas"]["PrepaymentInMonth"] | null;
         };
         /**
          * @description Gasto novo. Recorrente e estimativa pedem `start_month` (e `end_month` opcional);
@@ -256,6 +291,11 @@ export interface components {
         InstallmentNumber: {
             /** Format: int64 */
             number: number;
+            /**
+             * Format: int64
+             * @description Parcelas antecipadas (as últimas) em meses até este.
+             */
+            prepaid: number;
             /** Format: int64 */
             total: number;
         };
@@ -292,6 +332,39 @@ export interface components {
         };
         /** @enum {string} */
         Payment: "credit" | "debit";
+        /** @description Antecipação de `count` parcelas de uma compra no mês, com desconto (ADR 0012). */
+        Prepayment: {
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            discount_cents: number;
+            /** Format: int64 */
+            expense_id: number;
+            /** Format: int64 */
+            id: number;
+            /** @example 2027-02 */
+            month: string;
+        };
+        /** @description Antecipação feita no mês: `amount_cents` = `count` × parcela − desconto. */
+        PrepaymentInMonth: {
+            /** Format: int64 */
+            amount_cents: number;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            discount_cents: number;
+            /** Format: int64 */
+            id: number;
+        };
+        /** @description Antecipação de `count` parcelas (as últimas) da compra no mês, com desconto. */
+        PrepaymentInput: {
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            discount_cents: number;
+            /** @example 2027-02 */
+            month: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -413,6 +486,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Expense"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_prepayment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepaymentInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Prepayment"];
                 };
             };
             404: {
@@ -599,6 +713,33 @@ export interface operations {
                 };
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_prepayment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

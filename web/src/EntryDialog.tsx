@@ -25,6 +25,7 @@ import { KindDot } from "@/LimitRuler"
 import {
   centsToInput,
   cn,
+  formatMoney,
   monthLabel,
   monthsAround,
   monthsBetween,
@@ -211,6 +212,12 @@ function fieldLayout(kind: Kind, editing: boolean, isExpense: boolean): [FieldKe
   return editing ? ["payment", ["category"]] : ["startMonth", ["payment", "category"]]
 }
 
+/** A compra parcelada em edição, com a parcela do mês; `undefined` se não houver parcela no mês. */
+function installmentOf(target: EntryTarget) {
+  if (target.entity !== "expense" || !target.item?.installment) return undefined
+  return { item: target.item, installment: target.item.installment }
+}
+
 function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps & { target: EntryTarget }) {
   const queryClient = useQueryClient()
   const [form, setForm] = useState(() => initialState(target, month))
@@ -220,9 +227,10 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
   const isExpense = target.entity === "expense"
   const failTitle = isExpense ? "Gasto não salvo" : "Entrada não salva"
   const categoryId = categoryOrOther(form.categoryId, categories)
+  const current = installmentOf(target)
 
-  async function finish(call: SaveCall) {
-    if (await saveOrToast(call, failTitle)) {
+  async function finish(call: SaveCall, title = failTitle) {
+    if (await saveOrToast(call, title)) {
       await queryClient.invalidateQueries({ queryKey: ["month"] })
       onClose()
     }
@@ -335,7 +343,22 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
       <FieldRow>{third.map((key) => field[key])}</FieldRow>
 
       {form.kind === "installment" && (
-        <InstallmentPreview month={month} start={form.startMonth} total={Number(form.installments)} />
+        <InstallmentPreview
+          month={month}
+          start={form.startMonth}
+          total={Number(form.installments)}
+          prepaid={current?.installment.prepaid ?? 0}
+        />
+      )}
+
+      {current && (
+        <PrepaymentSection
+          api={api}
+          month={month}
+          item={current.item}
+          installment={current.installment}
+          onDone={finish}
+        />
       )}
 
       <DialogFooter className="m-0 flex-row items-center justify-between gap-2 border-t-0 bg-transparent p-0 sm:justify-between">
@@ -384,8 +407,21 @@ function Description({
   return <>Entra em {monthLabel(hasDate(kind) ? itemMonth : month)}.</>
 }
 
-/** "Em Dezembro/26 aparece como 2 de 4. A última parcela cai em Fevereiro/27." */
-function InstallmentPreview({ month, start, total }: { month: string; start: string; total: number }) {
+/**
+ * "Em Dezembro/26 aparece como 2 de 4. A última parcela cai em Fevereiro/27." A última já desconta
+ * as parcelas antecipadas até o mês (`prepaid`).
+ */
+function InstallmentPreview({
+  month,
+  start,
+  total,
+  prepaid,
+}: {
+  month: string
+  start: string
+  total: number
+  prepaid: number
+}) {
   if (!Number.isInteger(total) || total < 1) return null
   const number = monthsBetween(start, month) + 1
   const shown =
@@ -394,7 +430,99 @@ function InstallmentPreview({ month, start, total }: { month: string; start: str
       : `Não aparece em ${monthLabel(month)}.`
   return (
     <div className="rounded-md border border-border bg-secondary px-3 py-2 text-sm text-muted-foreground">
-      {shown} A última parcela cai em {monthLabel(shiftMonth(start, total - 1))}.
+      {shown} A última parcela cai em {monthLabel(shiftMonth(start, total - prepaid - 1))}.
+    </div>
+  )
+}
+
+/**
+ * Antecipar as últimas parcelas no mês da tela (ADR 0012) ou desfazer a antecipação do mês. Some
+ * quando não sobra parcela depois da do mês.
+ */
+function PrepaymentSection({
+  api,
+  month,
+  item,
+  installment,
+  onDone,
+}: {
+  api: Api
+  month: string
+  item: Schemas["ExpenseInMonth"]
+  installment: Schemas["InstallmentNumber"]
+  onDone: (call: SaveCall, title?: string) => Promise<void>
+}) {
+  const [count, setCount] = useState("")
+  const [discount, setDiscount] = useState("")
+  const prepayment = item.prepayment
+  if (prepayment)
+    return (
+      <div className="grid gap-2 border-t border-border pt-4">
+        <div className="font-display text-base font-semibold">Antecipação em {monthLabel(month)}</div>
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-sm text-muted-foreground">
+            {prepayment.count} parcelas com {formatMoney(prepayment.discount_cents)} de desconto:{" "}
+            <b className="text-foreground">{formatMoney(prepayment.amount_cents)}</b>.
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="border-transparent text-destructive"
+            onClick={() =>
+              void onDone(() => api.DELETE("/api/prepayments/{id}", { params: { path: { id: prepayment.id } } }))
+            }
+          >
+            Desfazer antecipação
+          </Button>
+        </div>
+      </div>
+    )
+  const max = installment.total - installment.prepaid - installment.number
+  if (max < 1) return null
+  const quantity = Number(count)
+  const valid = count !== "" && Number.isInteger(quantity) && quantity >= 1
+  const discountCents = parseCents(discount)
+  const body = { month, count: quantity, discount_cents: discountCents }
+  const antecipate = () =>
+    void onDone(
+      () => api.POST("/api/expenses/{id}/prepayments", { params: { path: { id: item.id } }, body }),
+      "Antecipação não salva",
+    )
+  return (
+    <div className="grid gap-3 border-t border-border pt-4">
+      <div className="font-display text-base font-semibold">Antecipar parcelas em {monthLabel(month)}</div>
+      <div
+        className="grid grid-cols-[1fr_1fr_auto] items-end gap-3"
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return
+          event.preventDefault() // Enter aqui antecipa, em vez de enviar o Salvar do formulário
+          antecipate()
+        }}
+      >
+        <Field label="Quantas">
+          {(id) => (
+            <Input
+              id={id}
+              inputMode="numeric"
+              className="h-10 tabular-nums"
+              value={count}
+              onChange={(e) => setCount(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Desconto">{(id) => <MoneyInput id={id} value={discount} onChange={setDiscount} />}</Field>
+        <Button type="button" variant="outline" className="h-10" onClick={antecipate}>
+          Antecipar
+        </Button>
+      </div>
+      {valid && (
+        <div className="text-sm text-muted-foreground">
+          Você paga <b className="text-foreground">{formatMoney(quantity * item.amount_cents - discountCents)}</b> em
+          vez de {formatMoney(quantity * item.amount_cents)}. A última parcela passa para{" "}
+          <b className="text-foreground">{monthLabel(shiftMonth(month, max - quantity))}</b>. Dá para antecipar até{" "}
+          {max}.
+        </div>
+      )}
     </div>
   )
 }
