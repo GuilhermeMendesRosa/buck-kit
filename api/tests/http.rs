@@ -1231,3 +1231,218 @@ fn openapi_json_is_up_to_date() {
         "regenere com: cargo run --bin openapi > openapi.json"
     );
 }
+
+/// App sobre um banco em arquivo: a conexão read-only do `query` não enxerga o `:memory:`.
+async fn file_app() -> Router {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("buck-kit-test-{}-{n}.db", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    authed(api::db::connect(&url).await.unwrap()).await
+}
+
+async fn query(app: &Router, sql: &str) -> (StatusCode, Value) {
+    send(app, "POST", "/api/query", Some(json!({ "sql": sql }))).await
+}
+
+#[tokio::test]
+async fn query_returns_columns_and_native_values() {
+    let app = file_app().await;
+    let placement = json!({"month": "2027-01", "date": "2027-01-05"});
+    create(
+        &app,
+        "/api/expenses",
+        expense("one_off", "Mercado", 23_040, placement),
+    )
+    .await;
+    let (status, result) = query(
+        &app,
+        "SELECT id, name, amount_cents, end_month, 1.5 AS ratio, x'CAFE' AS raw FROM expenses",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        result,
+        json!({
+            "columns": ["id", "name", "amount_cents", "end_month", "ratio", "raw"],
+            "rows": [[1, "Mercado", 23_040, null, 1.5, "cafe"]],
+            "truncated": false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn query_truncates_after_500_rows() {
+    let app = file_app().await;
+    let counting =
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+    let (status, result) = query(&app, &format!("{counting} LIMIT 501")).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["rows"].as_array().unwrap().len(), 500);
+    assert_eq!(result["rows"][499], json!([500]));
+    assert_eq!(result["truncated"], true);
+    let (_, exact) = query(&app, &format!("{counting} LIMIT 500")).await;
+    assert_eq!(exact["rows"].as_array().unwrap().len(), 500);
+    assert_eq!(exact["truncated"], false);
+}
+
+/// Lê em stream e para na linha 501: uma série sem fim não é carregada inteira.
+#[tokio::test]
+async fn query_stops_reading_after_the_limit() {
+    let app = file_app().await;
+    let endless = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+    let (status, result) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), query(&app, endless))
+            .await
+            .expect("a query sem fim deveria parar no limite");
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["rows"].as_array().unwrap().len(), 500);
+    assert_eq!(result["truncated"], true);
+}
+
+#[tokio::test]
+async fn query_rejects_writes_and_keeps_data() {
+    let app = file_app().await;
+    let placement = json!({"month": "2027-01", "date": "2027-01-05"});
+    create(
+        &app,
+        "/api/expenses",
+        expense("one_off", "Mercado", 23_040, placement),
+    )
+    .await;
+    let other = std::env::temp_dir().join(format!("buck-kit-attach-{}.db", std::process::id()));
+    let writes = [
+        "INSERT INTO categories (id, emoji, name) VALUES (99, 'x', 'x')".to_owned(),
+        "DELETE FROM expenses".to_owned(),
+        "DROP TABLE expenses".to_owned(),
+        "PRAGMA journal_mode=delete".to_owned(),
+        format!("ATTACH DATABASE '{}' AS x", other.display()),
+        "SELECT 1; DELETE FROM expenses".to_owned(),
+    ];
+    for sql in writes {
+        let (status, error) = query(&app, &sql).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{sql}: {error}");
+        assert!(!error["message"].as_str().unwrap().is_empty(), "{sql}");
+    }
+    assert_eq!(
+        names(&month(&app, "2027-01").await, "expenses"),
+        ["Mercado"]
+    );
+    let (_, journal) = query(&app, "PRAGMA journal_mode").await;
+    assert_eq!(journal["rows"], json!([["wal"]]));
+}
+
+#[tokio::test]
+async fn query_rejects_invalid_or_empty_sql() {
+    let app = file_app().await;
+    let (status, error) = query(&app, "SELEC 1").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        error["message"].as_str().unwrap().contains("syntax error"),
+        "{error}"
+    );
+    assert_422(
+        &app,
+        "POST",
+        "/api/query",
+        Some(json!({"sql": "  "})),
+        "Informe o SQL.",
+    )
+    .await;
+    let (status, _) = send(&app, "POST", "/api/query", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn query_requires_api_key() {
+    let (app, _) = bare_app().await;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/query")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"sql": "SELECT 1"}"#))
+        .unwrap();
+    assert_eq!(
+        app.oneshot(request).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+fn table<'a>(schema: &'a Value, name: &str) -> &'a Value {
+    schema["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|table| table["name"] == name)
+        .unwrap_or_else(|| panic!("tabela {name} ausente"))
+}
+
+#[tokio::test]
+async fn schema_lists_domain_tables_with_columns_and_guide() {
+    let app = test_app().await;
+    let (status, schema) = send(&app, "GET", "/api/schema", None).await;
+    assert_eq!(status, StatusCode::OK, "{schema}");
+    let expenses = table(&schema, "expenses");
+    assert!(expenses["columns"].as_array().unwrap().contains(&json!({
+        "name": "planned", "type": "BOOLEAN", "not_null": true, "primary_key": false,
+        "default": "0",
+    })));
+    assert!(expenses["columns"].as_array().unwrap().contains(&json!({
+        "name": "id", "type": "INTEGER", "not_null": false, "primary_key": true,
+        "default": null,
+    })));
+    assert_eq!(
+        expenses["foreign_keys"],
+        json!([{"column": "category_id", "table": "categories", "references": "id"}])
+    );
+    assert!(schema["guide"].as_str().unwrap().contains("centavos"));
+}
+
+#[tokio::test]
+async fn schema_hides_api_keys_and_migrations() {
+    let app = test_app().await;
+    let (_, schema) = send(&app, "GET", "/api/schema", None).await;
+    let tables: Vec<&str> = schema["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|table| table["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tables,
+        [
+            "categories",
+            "expenses",
+            "goals",
+            "incomes",
+            "installment_prepayments"
+        ]
+    );
+}
+
+/// Migration nova exige explicar a tabela e as colunas em `api/src/schema.md`.
+#[tokio::test]
+async fn schema_guide_covers_every_table_and_column() {
+    let app = test_app().await;
+    let (_, schema) = send(&app, "GET", "/api/schema", None).await;
+    let guide = schema["guide"].as_str().unwrap();
+    for table in schema["tables"].as_array().unwrap() {
+        let name = table["name"].as_str().unwrap();
+        assert!(
+            guide.contains(&format!("## `{name}`")),
+            "falta a seção de {name}"
+        );
+        let section = guide.split(&format!("## `{name}`")).nth(1).unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        for column in table["columns"].as_array().unwrap() {
+            let column = column["name"].as_str().unwrap();
+            assert!(
+                section.contains(&format!("`{column}`")),
+                "falta a coluna {name}.{column}"
+            );
+        }
+    }
+}

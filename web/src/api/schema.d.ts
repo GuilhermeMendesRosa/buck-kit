@@ -178,6 +178,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roda SQL livre, só leitura, no banco do app, para análises e projeções que as outras
+         *     rotas não dão. Devolve até 500 linhas (`truncated` diz se havia mais): agregue no SQL.
+         *     Valores em centavos. Consulte `get_schema` antes. Erro do SQLite responde 422 com a mensagem.
+         */
+        post: operations["run_query"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Explica o banco: cada tabela com colunas, tipos e chaves estrangeiras, e um guia com o
+         *     significado de cada coluna e as regras (centavos, séries, parcelas, planejado). Leia
+         *     antes de escrever SQL para `run_query`.
+         */
+        get: operations["get_schema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/trends": {
         parameters: {
             query?: never;
@@ -212,6 +254,13 @@ export interface components {
             category_id: number;
             /** Format: int64 */
             cents: number;
+        };
+        ColumnSchema: {
+            default?: string | null;
+            name: string;
+            not_null: boolean;
+            primary_key: boolean;
+            type: string;
         };
         ErrorBody: {
             message: string;
@@ -290,6 +339,12 @@ export interface components {
             payment: components["schemas"]["Payment"];
             planned?: boolean | null;
             start_month?: string | null;
+        };
+        /** @description `column` aponta para `table`.`references`. */
+        ForeignKey: {
+            column: string;
+            references: string;
+            table: string;
         };
         GoalInput: {
             /** Format: int64 */
@@ -460,6 +515,28 @@ export interface components {
             discount_cents: number;
             /** @example 2027-02 */
             month: string;
+        };
+        QueryInput: {
+            /** @description SQL do SQLite. Só leitura: escrita responde 422. */
+            sql: string;
+        };
+        /** @description Resultado do SQL livre: nomes das colunas e linhas com os valores nativos do SQLite. */
+        QueryResult: {
+            columns: string[];
+            rows: unknown[][];
+            /** @description Havia mais linhas que o limite. */
+            truncated: boolean;
+        };
+        /** @description Tabelas do banco e o guia do que cada uma significa. */
+        SchemaView: {
+            /** @description Significado de cada tabela e coluna e as regras de domínio (markdown). */
+            guide: string;
+            tables: components["schemas"]["TableSchema"][];
+        };
+        TableSchema: {
+            columns: components["schemas"]["ColumnSchema"][];
+            foreign_keys: components["schemas"]["ForeignKey"][];
+            name: string;
         };
     };
     responses: never;
@@ -860,6 +937,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    run_query: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueryInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryResult"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_schema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchemaView"];
                 };
             };
         };

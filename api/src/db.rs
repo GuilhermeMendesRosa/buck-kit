@@ -2,8 +2,15 @@
 
 use std::str::FromStr;
 
-use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteExecutor, SqliteJournalMode, SqlitePoolOptions};
+use futures_util::TryStreamExt;
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteConnection, SqliteExecutor, SqliteJournalMode, SqlitePoolOptions,
+    SqliteRow,
+};
+use sqlx::{AssertSqlSafe, Column, ConnectOptions, Row, SqlitePool, TypeInfo, ValueRef};
+use utoipa::ToSchema;
 
 use crate::domain::{Category, Expense, Goal, Income, Month, Prepayment};
 
@@ -246,4 +253,128 @@ pub async fn api_key_exists(pool: &SqlitePool, key_hash: &str) -> Result<bool, s
         .bind(key_hash)
         .fetch_one(pool)
         .await
+}
+
+/// Resultado do SQL livre: nomes das colunas e linhas com os valores nativos do SQLite.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+    /// Havia mais linhas que o limite.
+    pub truncated: bool,
+}
+
+/// Roda o SQL numa conexão aberta só para leitura (`SQLITE_OPEN_READONLY`): nenhum
+/// comando (PRAGMA, ATTACH, vários statements) consegue escrever. Devolve até `limit` linhas.
+pub async fn read_only_query(
+    pool: &SqlitePool,
+    sql: &str,
+    limit: usize,
+) -> Result<QueryResult, sqlx::Error> {
+    let options = pool.connect_options().as_ref().clone().read_only(true);
+    let mut conn: SqliteConnection = options.connect().await?;
+    let mut stream = sqlx::query(AssertSqlSafe(sql.to_owned())).fetch(&mut conn);
+    let mut rows = Vec::new();
+    while rows.len() <= limit {
+        match stream.try_next().await? {
+            Some(row) => rows.push(row),
+            None => break,
+        }
+    }
+    let columns = rows.first().map_or_else(Vec::new, |row| {
+        row.columns().iter().map(|c| c.name().to_owned()).collect()
+    });
+    let truncated = rows.len() > limit;
+    rows.truncate(limit);
+    Ok(QueryResult {
+        columns,
+        rows: rows.iter().map(json_row).collect(),
+        truncated,
+    })
+}
+
+fn json_row(row: &SqliteRow) -> Vec<Value> {
+    (0..row.len()).map(|i| json_value(row, i)).collect()
+}
+
+fn json_value(row: &SqliteRow, i: usize) -> Value {
+    let raw = row.try_get_raw(i).expect("column index in range");
+    if raw.is_null() {
+        return Value::Null;
+    }
+    match raw.type_info().name() {
+        "INTEGER" => row.try_get_unchecked::<i64, _>(i).unwrap().into(),
+        "REAL" => row.try_get_unchecked::<f64, _>(i).unwrap().into(),
+        "BLOB" => row
+            .try_get_unchecked::<Vec<u8>, _>(i)
+            .unwrap()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            .into(),
+        _ => row.try_get_unchecked::<String, _>(i).unwrap().into(),
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct ColumnSchema {
+    pub name: String,
+    #[serde(rename = "type")]
+    #[sqlx(rename = "type")]
+    pub column_type: String,
+    #[sqlx(rename = "notnull")]
+    pub not_null: bool,
+    #[sqlx(rename = "pk")]
+    pub primary_key: bool,
+    #[sqlx(rename = "dflt_value")]
+    pub default: Option<String>,
+}
+
+/// `column` aponta para `table`.`references`.
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct ForeignKey {
+    #[sqlx(rename = "from")]
+    pub column: String,
+    pub table: String,
+    #[sqlx(rename = "to")]
+    pub references: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TableSchema {
+    pub name: String,
+    pub columns: Vec<ColumnSchema>,
+    pub foreign_keys: Vec<ForeignKey>,
+}
+
+/// As tabelas de domínio como estão no banco agora (sem `api_keys` e `_sqlx_migrations`).
+pub async fn live_schema(pool: &SqlitePool) -> Result<Vec<TableSchema>, sqlx::Error> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table'
+         AND name NOT IN ('api_keys', '_sqlx_migrations') AND name NOT LIKE 'sqlite_%'
+         ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut tables = Vec::new();
+    for name in names {
+        let columns = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk, dflt_value FROM pragma_table_info(?) ORDER BY cid",
+        )
+        .bind(&name)
+        .fetch_all(pool)
+        .await?;
+        let foreign_keys = sqlx::query_as(
+            "SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?) ORDER BY id, seq",
+        )
+        .bind(&name)
+        .fetch_all(pool)
+        .await?;
+        tables.push(TableSchema {
+            name,
+            columns,
+            foreign_keys,
+        });
+    }
+    Ok(tables)
 }

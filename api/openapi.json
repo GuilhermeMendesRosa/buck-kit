@@ -495,6 +495,59 @@
         }
       }
     },
+    "/api/query": {
+      "post": {
+        "summary": "Roda SQL livre, só leitura, no banco do app, para análises e projeções que as outras\nrotas não dão. Devolve até 500 linhas (`truncated` diz se havia mais): agregue no SQL.\nValores em centavos. Consulte `get_schema` antes. Erro do SQLite responde 422 com a mensagem.",
+        "operationId": "run_query",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schema": {
+      "get": {
+        "summary": "Explica o banco: cada tabela com colunas, tipos e chaves estrangeiras, e um guia com o\nsignificado de cada coluna e as regras (centavos, séries, parcelas, planejado). Leia\nantes de escrever SQL para `run_query`.",
+        "operationId": "get_schema",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchemaView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/trends": {
       "get": {
         "summary": "Os meses até `to`, do mais antigo ao mais novo, sem os meses vazios do começo.",
@@ -587,6 +640,35 @@
           "cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ColumnSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "not_null",
+          "primary_key"
+        ],
+        "properties": {
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "not_null": {
+            "type": "boolean"
+          },
+          "primary_key": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string"
           }
         }
       },
@@ -840,6 +922,26 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ForeignKey": {
+        "type": "object",
+        "description": "`column` aponta para `table`.`references`.",
+        "required": [
+          "column",
+          "table",
+          "references"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "references": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
           }
         }
       },
@@ -1275,6 +1377,91 @@
           "month": {
             "type": "string",
             "example": "2027-02"
+          }
+        }
+      },
+      "QueryInput": {
+        "type": "object",
+        "required": [
+          "sql"
+        ],
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "SQL do SQLite. Só leitura: escrita responde 422."
+          }
+        }
+      },
+      "QueryResult": {
+        "type": "object",
+        "description": "Resultado do SQL livre: nomes das colunas e linhas com os valores nativos do SQLite.",
+        "required": [
+          "columns",
+          "rows",
+          "truncated"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Havia mais linhas que o limite."
+          }
+        }
+      },
+      "SchemaView": {
+        "type": "object",
+        "description": "Tabelas do banco e o guia do que cada uma significa.",
+        "required": [
+          "tables",
+          "guide"
+        ],
+        "properties": {
+          "guide": {
+            "type": "string",
+            "description": "Significado de cada tabela e coluna e as regras de domínio (markdown)."
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableSchema"
+            }
+          }
+        }
+      },
+      "TableSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "columns",
+          "foreign_keys"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ColumnSchema"
+            }
+          },
+          "foreign_keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForeignKey"
+            }
+          },
+          "name": {
+            "type": "string"
           }
         }
       }

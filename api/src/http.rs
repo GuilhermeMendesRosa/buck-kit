@@ -35,6 +35,8 @@ pub fn router() -> OpenApiRouter<SqlitePool> {
         .routes(routes!(update_expense, delete_expense))
         .routes(routes!(create_prepayment))
         .routes(routes!(delete_prepayment))
+        .routes(routes!(get_schema))
+        .routes(routes!(run_query))
 }
 
 /// Rotas abertas, sem API key (ADR 0014).
@@ -63,6 +65,8 @@ pub struct ErrorBody {
 #[derive(Debug)]
 pub enum ApiError {
     Validation(&'static str),
+    /// Erro do SQLite no SQL livre, com a mensagem dele.
+    Query(String),
     NotFound,
     Database(sqlx::Error),
 }
@@ -77,6 +81,10 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             ApiError::Validation(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
+            ApiError::Query(message) => {
+                let body = ErrorBody { message };
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
+            }
             ApiError::NotFound => (StatusCode::NOT_FOUND, "Lançamento não encontrado."),
             ApiError::Database(error) => {
                 eprintln!("database error: {error}");
@@ -822,5 +830,58 @@ async fn delete_prepayment(
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound)
+    }
+}
+
+/// Tabelas do banco e o guia do que cada uma significa.
+#[derive(Serialize, ToSchema)]
+pub struct SchemaView {
+    pub tables: Vec<db::TableSchema>,
+    /// Significado de cada tabela e coluna e as regras de domínio (markdown).
+    pub guide: String,
+}
+
+/// Explica o banco: cada tabela com colunas, tipos e chaves estrangeiras, e um guia com o
+/// significado de cada coluna e as regras (centavos, séries, parcelas, planejado). Leia
+/// antes de escrever SQL para `run_query`.
+#[utoipa::path(get, path = "/api/schema", responses((status = 200, body = SchemaView)))]
+async fn get_schema(State(pool): State<SqlitePool>) -> ApiResult<Json<SchemaView>> {
+    Ok(Json(SchemaView {
+        tables: db::live_schema(&pool).await?,
+        guide: include_str!("schema.md").to_owned(),
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct QueryInput {
+    /// SQL do SQLite. Só leitura: escrita responde 422.
+    pub sql: String,
+}
+
+const QUERY_ROW_LIMIT: usize = 500;
+
+/// Roda SQL livre, só leitura, no banco do app, para análises e projeções que as outras
+/// rotas não dão. Devolve até 500 linhas (`truncated` diz se havia mais): agregue no SQL.
+/// Valores em centavos. Consulte `get_schema` antes. Erro do SQLite responde 422 com a mensagem.
+#[utoipa::path(
+    post,
+    path = "/api/query",
+    request_body = QueryInput,
+    responses(
+        (status = 200, body = db::QueryResult),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn run_query(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<QueryInput>,
+) -> ApiResult<Json<db::QueryResult>> {
+    if input.sql.trim().is_empty() {
+        return Err(ApiError::Validation("Informe o SQL."));
+    }
+    match db::read_only_query(&pool, &input.sql, QUERY_ROW_LIMIT).await {
+        Ok(result) => Ok(Json(result)),
+        Err(sqlx::Error::Database(error)) => Err(ApiError::Query(error.message().to_owned())),
+        Err(error) => Err(error.into()),
     }
 }
