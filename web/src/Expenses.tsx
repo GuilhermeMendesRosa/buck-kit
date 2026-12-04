@@ -104,7 +104,8 @@ export function Expenses({ api, month, view, categories }: ExpensesProps) {
   const [tab, setTab] = useState<ExpenseKind>("recurring")
   const [entry, setEntry] = useState<EntryTarget | null>(null)
   const totals = kindTotals(view.expenses)
-  const { spent_cents, limit_cents } = view.summary
+  const rulerTotals = kindTotals(view.expenses.filter((expense) => !expense.planned))
+  const { spent_cents, limit_cents, planned_cents } = view.summary
   const emoji = (id: number) => categories.find((category) => category.id === id)?.emoji || "❔"
   const newLabel = tab === "estimate" ? "+ Nova estimativa" : "+ Novo gasto"
   const add = () => setEntry({ entity: "expense", kind: tab })
@@ -121,8 +122,13 @@ export function Expenses({ api, month, view, categories }: ExpensesProps) {
               de {formatMoney(limit_cents)}
             </span>
           </div>
+          {planned_cents !== 0 && (
+            <div className="text-xs text-muted-foreground sm:text-sm">
+              + {formatMoney(planned_cents)} planejado (fora do limite)
+            </div>
+          )}
         </div>
-        <LimitRuler totals={totals} limitCents={limit_cents} className="h-2.5 sm:h-3 sm:w-[380px]" />
+        <LimitRuler totals={rulerTotals} limitCents={limit_cents} className="h-2.5 sm:h-3 sm:w-[380px]" />
       </div>
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as ExpenseKind)} className="gap-4 sm:gap-6">
@@ -203,6 +209,11 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
     )
   }
   const estimate = kind === "estimate"
+  const regular = items.filter((item) => !item.planned)
+  const planned = items.filter((item) => item.planned)
+  const row = (item: Expense) => (
+    <ExpenseRow key={item.id} item={item} columns={view.columns} emoji={emoji} onEdit={onEdit} />
+  )
   return (
     <div className="flex flex-col gap-4">
       <div className="flex justify-between text-sm sm:hidden">
@@ -210,22 +221,29 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
         <span className="font-semibold tabular-nums">{formatMoney(total)}</span>
       </div>
 
-      <Card className={cn("gap-0 py-0 ring-border sm:hidden", estimate && "border border-dashed border-est ring-0")}>
-        <ul className="divide-y divide-border/60">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button type="button" className="flex w-full items-center gap-3 p-3 text-left" onClick={() => onEdit(item)}>
-                <span aria-hidden>{emoji(item.category_id)}</span>
-                <span className="flex-1">
-                  <span className="block text-sm">{item.name}</span>
-                  <span className="block text-xs text-muted-foreground">{mobileDetail(item)}</span>
-                </span>
-                <Money cents={monthCents(item)} className="text-sm" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      </Card>
+      {regular.length > 0 && (
+        <MobileList
+          items={regular}
+          emoji={emoji}
+          onEdit={onEdit}
+          className={cn(estimate && "border border-dashed border-est ring-0")}
+        />
+      )}
+
+      {planned.length > 0 && (
+        <>
+          <div className="flex justify-between text-sm sm:hidden">
+            <span className="text-muted-foreground">Planejado (fora do limite)</span>
+            <span className="font-semibold tabular-nums">{formatMoney(sumCents(planned))}</span>
+          </div>
+          <MobileList
+            items={planned}
+            emoji={emoji}
+            onEdit={onEdit}
+            className="border border-dashed border-input ring-0"
+          />
+        </>
+      )}
 
       <Card
         className={cn(
@@ -251,31 +269,23 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
             </TableRow>
           </TableHeader>
           <TableBody>
-            {items.map((item) => (
-              <TableRow key={item.id}>
-                <TableCell aria-hidden>{emoji(item.category_id)}</TableCell>
-                <TableCell>
-                  {item.name}
-                  {item.prepayment && (
-                    <div className="mt-0.5 text-xs text-muted-foreground">{prepaymentDetail(item.prepayment)}</div>
-                  )}
-                </TableCell>
-                {view.columns.map((column) => (
-                  <TableCell key={column} className={column === "Pagamento" ? undefined : "text-muted-foreground"}>
-                    <ColumnValue column={column} item={item} />
-                  </TableCell>
-                ))}
-                <TableCell className="text-right">
-                  <Money cents={monthCents(item)} />
-                </TableCell>
-                <TableCell>
-                  <Button variant="ghost" size="icon-sm" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>
-                    ⋯
-                  </Button>
+            {regular.map(row)}
+            {planned.length > 0 && <SubtotalRow label="No limite" cents={sumCents(regular)} />}
+          </TableBody>
+          {planned.length > 0 && (
+            <TableBody>
+              <TableRow className="border-dashed hover:bg-transparent">
+                <TableCell
+                  colSpan={6}
+                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                >
+                  Planejado (fora do limite)
                 </TableCell>
               </TableRow>
-            ))}
-          </TableBody>
+              {planned.map(row)}
+              <SubtotalRow label="Planejado" cents={sumCents(planned)} />
+            </TableBody>
+          )}
           <TableFooter className="bg-transparent">
             <TableRow>
               <TableCell />
@@ -287,6 +297,87 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
         </Table>
       </Card>
     </div>
+  )
+}
+
+/** Lista do celular: um card com os gastos, cada um abre a edição. */
+function MobileList({
+  items,
+  emoji,
+  onEdit,
+  className,
+}: {
+  items: Expense[]
+  emoji: (categoryId: number) => string
+  onEdit: (item: Expense) => void
+  className?: string
+}) {
+  return (
+    <Card className={cn("gap-0 py-0 ring-border sm:hidden", className)}>
+      <ul className="divide-y divide-border/60">
+        {items.map((item) => (
+          <li key={item.id}>
+            <button type="button" className="flex w-full items-center gap-3 p-3 text-left" onClick={() => onEdit(item)}>
+              <span aria-hidden>{emoji(item.category_id)}</span>
+              <span className="flex-1">
+                <span className="block text-sm">{item.name}</span>
+                <span className="block text-xs text-muted-foreground">{mobileDetail(item)}</span>
+              </span>
+              <Money cents={monthCents(item)} className="text-sm" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
+}
+
+function ExpenseRow({
+  item,
+  columns,
+  emoji,
+  onEdit,
+}: {
+  item: Expense
+  columns: [Column, Column]
+  emoji: (categoryId: number) => string
+  onEdit: (item: Expense) => void
+}) {
+  return (
+    <TableRow>
+      <TableCell aria-hidden>{emoji(item.category_id)}</TableCell>
+      <TableCell>
+        {item.name}
+        {item.prepayment && (
+          <div className="mt-0.5 text-xs text-muted-foreground">{prepaymentDetail(item.prepayment)}</div>
+        )}
+      </TableCell>
+      {columns.map((column) => (
+        <TableCell key={column} className={column === "Pagamento" ? undefined : "text-muted-foreground"}>
+          <ColumnValue column={column} item={item} />
+        </TableCell>
+      ))}
+      <TableCell className="text-right">
+        <Money cents={monthCents(item)} />
+      </TableCell>
+      <TableCell>
+        <Button variant="ghost" size="icon-sm" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>
+          ⋯
+        </Button>
+      </TableCell>
+    </TableRow>
+  )
+}
+
+/** Subtotal de um grupo da tabela: "No limite" ou "Planejado". */
+function SubtotalRow({ label, cents }: { label: string; cents: number }) {
+  return (
+    <TableRow className="hover:bg-transparent">
+      <TableCell />
+      <TableCell colSpan={3}>{label}</TableCell>
+      <TableCell className="text-right font-medium tabular-nums">{formatMoney(cents)}</TableCell>
+      <TableCell />
+    </TableRow>
   )
 }
 

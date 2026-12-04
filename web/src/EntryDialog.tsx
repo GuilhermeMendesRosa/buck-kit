@@ -3,6 +3,7 @@ import { useId, useState, type FormEvent, type ReactNode } from "react"
 
 import type { Api, Schemas } from "@/api/client"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -80,6 +81,10 @@ type FormState = {
   payment: Payment
   /** Vazio = ❔ Outros. */
   categoryId: string
+  /** Quanto da entrada variável vai pro limite (ADR 0013). */
+  released: string
+  /** Gasto planejado, fora do limite (ADR 0013). */
+  planned: boolean
 }
 
 const isSeries = (kind: Kind) => kind === "fixed" || kind === "recurring" || kind === "estimate"
@@ -117,6 +122,8 @@ function initialState(target: EntryTarget, month: string): FormState {
     installments: "",
     payment: "credit",
     categoryId: "",
+    released: "",
+    planned: false,
   }
   return target.item ? { ...blank, ...fromItem(target.item, month) } : blank
 }
@@ -129,12 +136,13 @@ function fromItem(item: Schemas["Income"] | Schemas["ExpenseInMonth"], month: st
     date: item.date || today(),
     startMonth: item.start_month || month,
   }
-  if (!("payment" in item)) return fields
+  if (!("payment" in item)) return { ...fields, released: centsToInput(item.released_cents) }
   return {
     ...fields,
     installments: String(item.installments || ""),
     payment: item.payment,
     categoryId: String(item.category_id),
+    planned: item.planned,
   }
 }
 
@@ -163,12 +171,14 @@ function saveCall(api: Api, target: EntryTarget, form: FormState, month: string,
     ...placement(form, id !== undefined),
   }
   const query = { month }
-  if (target.entity === "income")
+  if (target.entity === "income") {
+    const income = form.kind === "variable" ? { ...base, released_cents: parseCents(form.released) } : base
     return () =>
       id === undefined
-        ? api.POST("/api/incomes", { body: { ...base, kind: form.kind as IncomeKind } })
-        : api.PATCH("/api/incomes/{id}", { params: { path: { id }, query }, body: base })
-  const expense = { ...base, payment: form.payment, category_id: Number(categoryId) }
+        ? api.POST("/api/incomes", { body: { ...income, kind: form.kind as IncomeKind } })
+        : api.PATCH("/api/incomes/{id}", { params: { path: { id }, query }, body: income })
+  }
+  const expense = { ...base, payment: form.payment, category_id: Number(categoryId), planned: form.planned }
   return () =>
     id === undefined
       ? api.POST("/api/expenses", { body: { ...expense, kind: form.kind as ExpenseKind } })
@@ -199,14 +209,14 @@ function removeLabel(kind: Kind, month: string): string {
   return kind === "installment" ? "Apagar compra" : "Apagar"
 }
 
-type FieldKey = "date" | "month" | "startMonth" | "installments" | "payment" | "category"
+type FieldKey = "date" | "month" | "released" | "startMonth" | "installments" | "payment" | "category"
 
 /**
  * Linhas do formulário conforme o tipo (mockup, frames 7 e 8): o campo ao lado do Valor e os
  * da linha de baixo. Na edição de série, o início não muda e o Pagamento sobe para o lado do Valor.
  */
 function fieldLayout(kind: Kind, editing: boolean, isExpense: boolean): [FieldKey | null, FieldKey[]] {
-  if (hasDate(kind)) return ["date", isExpense ? ["month", "payment", "category"] : ["month"]]
+  if (hasDate(kind)) return ["date", isExpense ? ["month", "payment", "category"] : ["month", "released"]]
   if (kind === "installment") return ["installments", ["startMonth", "payment", "category"]]
   if (!isExpense) return [editing ? null : "startMonth", []]
   return editing ? ["payment", ["category"]] : ["startMonth", ["payment", "category"]]
@@ -257,6 +267,11 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
     month: (
       <Field key="month" label="Mês">
         {(id) => <MonthSelect id={id} around={month} value={form.month} onChange={(value) => set({ month: value })} />}
+      </Field>
+    ),
+    released: (
+      <Field key="released" label="Vai pro limite">
+        {(id) => <MoneyInput id={id} value={form.released} onChange={(released) => set({ released })} />}
       </Field>
     ),
     startMonth: (
@@ -341,6 +356,8 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
       </div>
 
       <FieldRow>{third.map((key) => field[key])}</FieldRow>
+
+      <PlannedCheckbox visible={isExpense} checked={form.planned} onChange={(planned) => set({ planned })} />
 
       {form.kind === "installment" && (
         <InstallmentPreview
@@ -523,6 +540,26 @@ function PrepaymentSection({
           {max}.
         </div>
       )}
+    </div>
+  )
+}
+
+/** Caixinha do gasto planejado (ADR 0013); some na entrada. */
+function PlannedCheckbox({
+  visible,
+  checked,
+  onChange,
+}: {
+  visible: boolean
+  checked: boolean
+  onChange: (checked: boolean) => void
+}) {
+  const id = useId()
+  if (!visible) return null
+  return (
+    <div className="flex items-center gap-2">
+      <Checkbox id={id} checked={checked} onCheckedChange={(value) => onChange(value === true)} />
+      <Label htmlFor={id}>Gasto planejado (fora do limite)</Label>
     </div>
   )
 }

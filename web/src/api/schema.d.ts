@@ -197,6 +197,8 @@ export interface components {
             month?: string | null;
             name: string;
             payment: components["schemas"]["Payment"];
+            /** @description Gasto planejado: registrado, mas fora do limite do mês (ADR 0013). */
+            planned: boolean;
             /** @example 2026-12 */
             start_month?: string | null;
         };
@@ -224,13 +226,15 @@ export interface components {
             month?: string | null;
             name: string;
             payment: components["schemas"]["Payment"];
+            /** @description Gasto planejado, fora do limite (padrão `false`). */
+            planned?: boolean | null;
             start_month?: string | null;
         };
         /** @enum {string} */
         ExpenseKind: "recurring" | "installment" | "one_off" | "estimate";
         /**
          * @description Edição de gasto. Campos opcionais ausentes ficam como estão: `month` e `date` no pontual,
-         *     `start_month` e `installments` no parcelamento.
+         *     `start_month` e `installments` no parcelamento, e `planned` em qualquer tipo.
          */
         ExpenseUpdate: {
             /** Format: int64 */
@@ -243,6 +247,7 @@ export interface components {
             month?: string | null;
             name: string;
             payment: components["schemas"]["Payment"];
+            planned?: boolean | null;
             start_month?: string | null;
         };
         GoalInput: {
@@ -263,6 +268,11 @@ export interface components {
             /** @example 2026-12 */
             month?: string | null;
             name: string;
+            /**
+             * Format: int64
+             * @description Parte da entrada variável que vai pro limite (ADR 0013); 0 na fixa.
+             */
+            released_cents: number;
             /** @example 2026-12 */
             start_month?: string | null;
         };
@@ -275,17 +285,24 @@ export interface components {
             kind: components["schemas"]["IncomeKind"];
             month?: string | null;
             name: string;
+            /**
+             * Format: int64
+             * @description Só na variável: quanto dela vai pro limite (padrão 0).
+             */
+            released_cents?: number | null;
             start_month?: string | null;
         };
         /** @enum {string} */
         IncomeKind: "fixed" | "variable";
-        /** @description Edição de entrada. Na variável, `month` e `date` ausentes ficam como estão. */
+        /** @description Edição de entrada. Na variável, `month`, `date` e `released_cents` ausentes ficam como estão. */
         IncomeUpdate: {
             /** Format: int64 */
             amount_cents: number;
             date?: string | null;
             month?: string | null;
             name: string;
+            /** Format: int64 */
+            released_cents?: number | null;
         };
         /** @description Parcela k de N exibida no mês. */
         InstallmentNumber: {
@@ -302,14 +319,29 @@ export interface components {
         MonthSummary: {
             /**
              * Format: int64
+             * @description Σ entradas fixas do mês.
+             */
+            fixed_income_cents: number;
+            /**
+             * Format: int64
              * @description Σ entradas fixas + Σ entradas variáveis do mês.
              */
             income_cents: number;
             /**
              * Format: int64
-             * @description Entradas − Meta de poupança.
+             * @description Entradas fixas − Meta de poupança + Variáveis liberadas (ADR 0013).
              */
             limit_cents: number;
+            /**
+             * Format: int64
+             * @description Σ dos gastos planejados do mês (fora do limite).
+             */
+            planned_cents: number;
+            /**
+             * Format: int64
+             * @description Σ do liberado pro limite das entradas variáveis do mês.
+             */
+            released_cents: number;
             /**
              * Format: int64
              * @description Limite − Gasto.
@@ -319,7 +351,7 @@ export interface components {
             savings_goal_cents: number;
             /**
              * Format: int64
-             * @description Σ de todos os gastos do mês, estimativas inclusive.
+             * @description Σ dos gastos não planejados do mês, estimativas inclusive.
              */
             spent_cents: number;
         };

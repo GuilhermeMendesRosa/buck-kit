@@ -49,7 +49,7 @@ export function Balance({ api, month, view }: BalanceProps) {
   const [entry, setEntry] = useState<EntryTarget | null>(null)
   const [editingGoal, setEditingGoal] = useState(false)
   const { summary, incomes } = view
-  const totals = kindTotals(view.expenses)
+  const totals = kindTotals(view.expenses.filter((expense) => !expense.planned))
   const empty =
     incomes.length === 0 && view.expenses.length === 0 && summary.savings_goal_cents === 0
   const fixed = incomes.filter((income) => income.kind === "fixed")
@@ -102,16 +102,7 @@ export function Balance({ api, month, view }: BalanceProps) {
           </Card>
         ) : (
           <Card className="gap-0 p-4 text-sm ring-border sm:p-5">
-            <Line label="Entradas" value={summary.income_cents} />
-            <Line label="− Meta de poupança" value={summary.savings_goal_cents} />
-            <Line label="Limite" value={summary.limit_cents} total />
-            <Line label="− Gasto no mês" value={summary.spent_cents} />
-            <Line
-              label="Restante"
-              value={summary.remaining_cents}
-              total
-              className="hidden text-primary sm:flex"
-            />
+            <MonthAccount summary={summary} hasVariable={variable.length > 0} />
             {goalButton("mt-4 hidden w-full sm:inline-flex")}
           </Card>
         )}
@@ -138,6 +129,7 @@ export function Balance({ api, month, view }: BalanceProps) {
           addLabel="Adicionar entrada variável"
           emptyTitle="Nenhuma entrada variável"
           emptyText="13º, PLR, férias e outras entradas avulsas."
+          releasedColumn
           onAdd={() => setEntry({ entity: "income", kind: "variable" })}
           onEdit={(item) => setEntry({ entity: "income", kind: "variable", item })}
         />
@@ -159,6 +151,27 @@ export function Balance({ api, month, view }: BalanceProps) {
         onClose={() => setEditingGoal(false)}
       />
     </div>
+  )
+}
+
+/** A conta do mês (ADR 0013): de onde sai o Limite, o Restante e o planejado à parte. */
+function MonthAccount({ summary, hasVariable }: { summary: Schemas["MonthSummary"]; hasVariable: boolean }) {
+  return (
+    <>
+      <Line label="Entradas fixas" value={summary.fixed_income_cents} />
+      <Line label="− Meta de poupança" value={summary.savings_goal_cents} />
+      {hasVariable && <Line label="+ Variáveis liberadas" value={summary.released_cents} />}
+      <Line label="Limite" value={summary.limit_cents} total />
+      <Line label="− Gasto no mês" value={summary.spent_cents} />
+      <Line label="Restante" value={summary.remaining_cents} total className="hidden text-primary sm:flex" />
+      {summary.planned_cents !== 0 && (
+        <Line
+          label="Planejado (fora do limite)"
+          value={summary.planned_cents}
+          className="mt-1 border-t border-dashed border-border pt-2"
+        />
+      )}
+    </>
   )
 }
 
@@ -198,12 +211,14 @@ type IncomeListProps = {
   emptyTitle: string
   emptyText: string
   primaryEmptyButton?: boolean
+  /** Coluna "Pro limite" (entradas variáveis, ADR 0013). */
+  releasedColumn?: boolean
   onAdd: () => void
   onEdit: (income: Income) => void
 }
 
 function IncomeList(props: IncomeListProps) {
-  const { title, dateColumn, incomes, when, addLabel, onAdd, onEdit } = props
+  const { title, dateColumn, incomes, when, addLabel, releasedColumn, onAdd, onEdit } = props
   if (incomes.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-input p-8 text-center">
@@ -241,6 +256,11 @@ function IncomeList(props: IncomeListProps) {
               <span>
                 {income.name}
                 {income.kind === "variable" && `, ${when(income)}`}
+                {releasedColumn && (
+                  <span className="block text-xs text-muted-foreground">
+                    · {formatMoney(income.released_cents)} pro limite
+                  </span>
+                )}
               </span>
               <span className="tabular-nums">{formatMoney(income.amount_cents)}</span>
             </button>
@@ -253,6 +273,7 @@ function IncomeList(props: IncomeListProps) {
           <TableRow>
             <TableHead>Nome</TableHead>
             <TableHead>{dateColumn}</TableHead>
+            {releasedColumn && <TableHead className="text-right">Pro limite</TableHead>}
             <TableHead className="text-right">Valor</TableHead>
             <TableHead className="w-10" />
           </TableRow>
@@ -262,6 +283,11 @@ function IncomeList(props: IncomeListProps) {
             <TableRow key={income.id}>
               <TableCell>{income.name}</TableCell>
               <TableCell className="text-muted-foreground">{when(income)}</TableCell>
+              {releasedColumn && (
+                <TableCell className="text-right text-muted-foreground tabular-nums">
+                  {formatMoney(income.released_cents)}
+                </TableCell>
+              )}
               <TableCell className="text-right tabular-nums">{formatMoney(income.amount_cents)}</TableCell>
               <TableCell>
                 <Button
@@ -278,7 +304,7 @@ function IncomeList(props: IncomeListProps) {
         </TableBody>
         <TableFooter className="bg-transparent">
           <TableRow>
-            <TableCell colSpan={2}>Total</TableCell>
+            <TableCell colSpan={releasedColumn ? 3 : 2}>Total</TableCell>
             <TableCell className="text-right tabular-nums">{formatMoney(sumCents(incomes))}</TableCell>
             <TableCell />
           </TableRow>
@@ -345,7 +371,7 @@ function GoalForm({ api, month, summary, onClose }: Omit<GoalDialogProps, "open"
       <div className="flex justify-between rounded-md border border-border bg-secondary px-3 py-2.5 text-sm">
         <span className="text-muted-foreground">Limite de gastos em {monthLabel(month)}</span>
         <span className="font-semibold tabular-nums">
-          {formatMoney(summary.income_cents - goal)}
+          {formatMoney(summary.fixed_income_cents + summary.released_cents - goal)}
         </span>
       </div>
       <DialogFooter className="m-0 flex-row justify-end gap-2 border-t-0 bg-transparent p-0">
