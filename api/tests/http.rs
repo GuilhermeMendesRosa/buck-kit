@@ -1,12 +1,126 @@
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderValue, Request, StatusCode};
+use axum::middleware::map_request;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::SqlitePool;
 use tower::ServiceExt;
 
 async fn test_app() -> Router {
-    api::app(api::db::connect("sqlite::memory:").await.unwrap())
+    authed(api::db::connect("sqlite::memory:").await.unwrap()).await
+}
+
+/// App com uma API key cadastrada e um layer que manda o header em todo request.
+async fn authed(pool: SqlitePool) -> Router {
+    let key = api::auth::create_api_key(&pool).await.unwrap();
+    let bearer = HeaderValue::from_str(&format!("Bearer {key}")).unwrap();
+    api::app(pool).layer(map_request(move |mut request: Request<Body>| {
+        let bearer = bearer.clone();
+        async move {
+            request.headers_mut().insert(AUTHORIZATION, bearer);
+            request
+        }
+    }))
+}
+
+/// App sem o layer do header, para testar a autenticação.
+async fn bare_app() -> (Router, String) {
+    let pool = api::db::connect("sqlite::memory:").await.unwrap();
+    let key = api::auth::create_api_key(&pool).await.unwrap();
+    (api::app(pool), key)
+}
+
+async fn status_with(app: &Router, uri: &str, authorization: Option<&str>) -> StatusCode {
+    let mut request = Request::builder().uri(uri);
+    if let Some(value) = authorization {
+        request = request.header(AUTHORIZATION, value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    response.status()
+}
+
+#[tokio::test]
+async fn api_routes_require_a_known_api_key() {
+    let (app, key) = bare_app().await;
+    let uri = "/api/categories";
+    assert_eq!(status_with(&app, uri, None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_with(&app, uri, Some("Bearer wrong")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status_with(&app, uri, Some(&key)).await,
+        StatusCode::UNAUTHORIZED,
+        "sem o prefixo Bearer"
+    );
+    assert_eq!(
+        status_with(&app, uri, Some(&format!("Bearer {key}"))).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn non_ascii_authorization_is_rejected() {
+    let (app, _) = bare_app().await;
+    let request = Request::builder()
+        .uri("/api/categories")
+        .header(
+            AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer \xff").unwrap(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn startup_options() {
+    let pool = api::db::connect("sqlite::memory:").await.unwrap();
+    let key = api::new_api_key_if_asked(&pool, Some("create-api-key".into())).await;
+    let hash = api::auth::hash(&key.unwrap());
+    assert!(api::db::api_key_exists(&pool, &hash).await.unwrap());
+    assert_eq!(
+        api::new_api_key_if_asked(&pool, Some("serve".into())).await,
+        None
+    );
+    assert_eq!(api::new_api_key_if_asked(&pool, None).await, None);
+    assert_eq!(api::bind_addr(None), "127.0.0.1:3000");
+    assert_eq!(
+        api::bind_addr(Some("172.17.0.1:3000".into())),
+        "172.17.0.1:3000"
+    );
+}
+
+#[tokio::test]
+async fn health_is_open() {
+    let (app, _) = bare_app().await;
+    assert_eq!(status_with(&app, "/api/health", None).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn api_keys_are_random_and_stored_hashed() {
+    let pool = api::db::connect("sqlite::memory:").await.unwrap();
+    let first = api::auth::create_api_key(&pool).await.unwrap();
+    let second = api::auth::create_api_key(&pool).await.unwrap();
+    assert_eq!(first.len(), 64);
+    assert_ne!(first, second);
+    assert!(
+        api::db::api_key_exists(&pool, &api::auth::hash(&first))
+            .await
+            .unwrap()
+    );
+    assert!(!api::db::api_key_exists(&pool, &first).await.unwrap());
+    assert_eq!(
+        api::auth::hash("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
 
 async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -192,7 +306,10 @@ async fn variable_income_released_goes_to_limit() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{edited}");
-    assert_eq!(month(&app, "2026-12").await["summary"]["limit_cents"], 800_000);
+    assert_eq!(
+        month(&app, "2026-12").await["summary"]["limit_cents"],
+        800_000
+    );
 
     let (status, edited) = send(
         &app,
@@ -231,7 +348,7 @@ async fn migration_keeps_existing_variable_income_whole() {
     .unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
 
-    let december = month(&api::app(pool), "2026-12").await;
+    let december = month(&authed(pool).await, "2026-12").await;
     assert_eq!(december["incomes"][0]["released_cents"], 300_000);
     assert_eq!(december["summary"]["limit_cents"], 300_000);
 }
@@ -271,8 +388,10 @@ async fn planned_expense_stays_out_of_spent() {
         &app,
         "PATCH",
         &format!("/api/expenses/{rent}?month=2027-02"),
-        Some(json!({"name": "Aluguel", "amount_cents": 100_000, "payment": "credit",
-                    "category_id": 17, "planned": true})),
+        Some(
+            json!({"name": "Aluguel", "amount_cents": 100_000, "payment": "credit",
+                    "category_id": 17, "planned": true}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{edited}");
@@ -288,8 +407,10 @@ async fn planned_expense_stays_out_of_spent() {
         &app,
         "PATCH",
         &format!("/api/expenses/{id}?month=2027-02"),
-        Some(json!({"name": "Aluguel", "amount_cents": 110_000, "payment": "credit",
-                    "category_id": 17})),
+        Some(
+            json!({"name": "Aluguel", "amount_cents": 110_000, "payment": "credit",
+                    "category_id": 17}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{edited}");
@@ -674,7 +795,7 @@ async fn ended_series_cannot_change_after_its_end() {
 #[tokio::test]
 async fn database_error_returns_500() {
     let pool = api::db::connect("sqlite::memory:").await.unwrap();
-    let app = api::app(pool.clone());
+    let app = authed(pool.clone()).await;
     pool.close().await;
     let (status, error) = send(&app, "GET", "/api/months/2026-12", None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -761,8 +882,10 @@ async fn validation_returns_422() {
         "Mês inválido: use AAAA-MM.",
     )
     .await;
-    let variable = income(json!({"kind": "variable", "month": "2026-12", "date": "2026-12-03",
-                                 "released_cents": 1_000_000}));
+    let variable = income(
+        json!({"kind": "variable", "month": "2026-12", "date": "2026-12-03",
+                                 "released_cents": 1_000_000}),
+    );
     let id = create(&app, "/api/incomes", variable.unwrap()).await;
     assert_422(
         &app,

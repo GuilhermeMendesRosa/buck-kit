@@ -36,6 +36,24 @@ pub fn router() -> OpenApiRouter<SqlitePool> {
         .routes(routes!(delete_prepayment))
 }
 
+/// Rotas abertas, sem API key (ADR 0014).
+pub fn public_router() -> OpenApiRouter<SqlitePool> {
+    OpenApiRouter::new().routes(routes!(health))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Health {
+    pub status: String,
+}
+
+/// Responde sem API key; o deploy usa para saber se a API subiu.
+#[utoipa::path(get, path = "/api/health", responses((status = 200, body = Health)))]
+async fn health() -> Json<Health> {
+    Json(Health {
+        status: "ok".to_owned(),
+    })
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct ErrorBody {
     pub message: String,

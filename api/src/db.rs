@@ -232,3 +232,18 @@ pub async fn delete_prepayment(pool: &SqlitePool, id: i64) -> Result<bool, sqlx:
         .await?;
     Ok(result.rows_affected() > 0)
 }
+
+pub async fn insert_api_key(pool: &SqlitePool, key_hash: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO api_keys (key_hash) VALUES (?)")
+        .bind(key_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn api_key_exists(pool: &SqlitePool, key_hash: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM api_keys WHERE key_hash = ?)")
+        .bind(key_hash)
+        .fetch_one(pool)
+        .await
+}

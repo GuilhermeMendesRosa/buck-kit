@@ -7,6 +7,7 @@ default-run = "api"
 [dependencies]
 axum = "0.8.9"
 serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }

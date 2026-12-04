@@ -268,6 +268,23 @@
         }
       }
     },
+    "/api/health": {
+      "get": {
+        "summary": "Responde sem API key; o deploy usa para saber se a API subiu.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/incomes": {
       "post": {
         "operationId": "create_income",
@@ -764,6 +781,17 @@
           "savings_goal_cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
           }
         }
       },
