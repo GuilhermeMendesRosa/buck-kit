@@ -1,0 +1,30 @@
+# API do buck-kit (ADR 0015). Instalar em /etc/systemd/system/buck-kit.service.
+[Unit]
+Description=buck-kit API
+# A API escuta na interface docker0, que só existe depois do Docker subir.
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=buck-kit
+Group=buck-kit
+Environment="DATABASE_URL=sqlite:///var/lib/buck-kit/buck-kit.db?mode=rwc"
+Environment="BIND_ADDR=172.17.0.1:3000"
+ExecStart=/opt/buck-kit/bin/api
+Restart=always
+RestartSec=2
+StateDirectory=buck-kit
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
