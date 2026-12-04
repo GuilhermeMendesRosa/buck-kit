@@ -1,6 +1,6 @@
 # 0014. Autenticação por API key
 
-- **Status:** Proposto
+- **Status:** Aceito
 - **Data:** 2026-12-04
 - **Substitui:** —
 - **Substituído por:** —
