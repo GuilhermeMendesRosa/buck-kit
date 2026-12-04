@@ -2,15 +2,19 @@ pub mod auth;
 pub mod db;
 pub mod domain;
 pub mod http;
+pub mod mcp;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use sqlx::SqlitePool;
 
-/// Rotas protegidas pela API key (ADR 0014) mais as abertas (`/api/health`).
+/// Rotas protegidas pela API key (ADR 0014), o MCP em `/mcp` (ADR 0018) e as abertas
+/// (`/api/health`).
 pub fn app(pool: SqlitePool) -> Router {
     let (protected, _) = http::router().split_for_parts();
-    let protected = protected.route_layer(from_fn_with_state(pool.clone(), auth::require_api_key));
+    let protected = protected
+        .nest_service("/mcp", mcp::service(pool.clone()))
+        .route_layer(from_fn_with_state(pool.clone(), auth::require_api_key));
     let (public, _) = http::public_router().split_for_parts();
     protected.merge(public).with_state(pool)
 }

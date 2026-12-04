@@ -49,6 +49,9 @@ Requisitos: Rust (rustup), Node 22 e npm. A API escuta em `127.0.0.1:3000`; o Vi
 Armadilhas:
 
 - Toda rota `/api/*` exige `Authorization: Bearer <key>`, menos `/api/health` ([ADR 0014](architecture/0014-autenticacao-por-api-key.md)). Nos testes da API, use o helper `authed(pool)`.
+- Rota nova em `http::router()` vira tool do MCP sozinha ([ADR 0018](architecture/0018-mcp-com-tools-geradas-do-openapi.md)): o doc comment do handler é a descrição que o Claude lê. Escreva pensando nele.
+- Migration nova exige atualizar `api/src/schema.md` (o significado de cada tabela e coluna); o teste `schema_guide_covers_every_table_and_column` quebra se faltar.
+- Testes do `/api/query` usam banco em arquivo (`file_app()`): a conexão read-only não enxerga o `:memory:` do pool.
 - Scripts e unit em `deploy/` são copiados à mão para a VPS: o CI só troca o binário.
 
 - O `web/` usa TypeScript 5.9, não o 7 do template do Vite: o `openapi-typescript` depende da API JS do TypeScript 5.

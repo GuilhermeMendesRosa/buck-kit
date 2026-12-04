@@ -42,6 +42,9 @@ Rode do seu computador (aliases `tdg` e `tdg-root` do `~/.ssh/config`).
   ```sh
   ssh tdg-root 'sudo -u buck-kit env DATABASE_URL="sqlite:///var/lib/buck-kit/buck-kit.db?mode=rwc" /opt/buck-kit/bin/api create-api-key'
   ```
+- **Conectar o MCP** (ADR 0018): crie uma key dedicada (comando acima) e use em `Authorization: Bearer <key>`.
+  - claude.ai: Configurações → Conectores → Adicionar conector personalizado, URL `https://187-77-41-125.sslip.io/mcp` e, em Request headers, `Authorization: Bearer <key>`.
+  - Claude Code: `claude mcp add --transport http buck-kit https://187-77-41-125.sslip.io/mcp --header "Authorization: Bearer <key>"`
 - **Revogar todas as keys:** `ssh tdg-root "sqlite3 /var/lib/buck-kit/buck-kit.db 'DELETE FROM api_keys'"`
 - **Backup manual:** `ssh tdg-root 'sudo -u buck-kit /opt/buck-kit/backup.sh'`
 - **Restaurar um backup:**
