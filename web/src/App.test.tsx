@@ -44,7 +44,7 @@ const categories: Schemas["Category"][] = [
   { id: 17, emoji: "❔", name: "Outros" },
 ]
 
-type Call = { method: string; path: string; search: string; body: unknown }
+type Call = { method: string; path: string; search: string; body: unknown; authorization: string | null }
 type Reply = [status: number, body?: unknown]
 type Route = unknown | ((body: unknown) => Reply)
 
@@ -55,7 +55,10 @@ function fakeServer(routes: Record<string, Route>) {
     const url = new URL(request.url)
     const text = await request.text()
     const body = text ? JSON.parse(text) : undefined
-    calls.push({ method: request.method, path: url.pathname, search: url.search, body })
+    calls.push({
+      method: request.method, path: url.pathname, search: url.search, body,
+      authorization: request.headers.get("authorization"),
+    })
     const route = routes[`${request.method} ${url.pathname}`] ?? routes[`GET ${url.pathname}`]
     const [status, json]: Reply =
       typeof route === "function" ? (route as (b: unknown) => Reply)(body) : [200, route]
@@ -84,11 +87,57 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] })
   vi.setSystemTime(new Date(2026, 11, 3, 10, 0))
   window.history.replaceState(null, "", "/?m=2026-12")
+  localStorage.setItem("buck-kit.apiKey", "test-key")
 })
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  localStorage.clear()
+})
+
+describe("API key", () => {
+  it("manda a key salva em todo request", async () => {
+    const server = renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    expect(server.calls.length).toBeGreaterThan(0)
+    expect(server.calls.every((c) => c.authorization === "Bearer test-key")).toBe(true)
+  })
+
+  it("pede a key quando não tem uma salva e guarda a digitada", async () => {
+    localStorage.clear()
+    const user = userEvent.setup()
+    const server = renderApp({ "GET /api/months/2026-12": december })
+
+    expect(server.calls).toHaveLength(0)
+    const entrar = screen.getByRole("button", { name: "Entrar" })
+    expect(entrar).toBeDisabled()
+    await user.type(screen.getByLabelText("API key"), "  nova-key  ")
+    await user.click(entrar)
+
+    expect(await screen.findByText(/Ainda dá pra gastar/)).toBeInTheDocument()
+    expect(localStorage.getItem("buck-kit.apiKey")).toBe("nova-key")
+    expect(server.calls.at(-1)?.authorization).toBe("Bearer nova-key")
+  })
+
+  it("não salva key em branco", async () => {
+    localStorage.clear()
+    const user = userEvent.setup()
+    renderApp({})
+
+    await user.type(screen.getByLabelText("API key"), "   {Enter}")
+
+    expect(localStorage.getItem("buck-kit.apiKey")).toBeNull()
+    expect(screen.getByRole("button", { name: "Entrar" })).toBeInTheDocument()
+  })
+
+  it("volta a pedir a key quando a API responde 401", async () => {
+    renderApp({ "GET /api/months/2026-12": () => [401] as Reply })
+
+    expect(await screen.findByLabelText("API key")).toBeInTheDocument()
+    expect(localStorage.getItem("buck-kit.apiKey")).toBeNull()
+  })
 })
 
 describe("Balanço", () => {

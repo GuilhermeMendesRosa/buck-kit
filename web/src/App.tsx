@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
-import type { Api } from "@/api/client"
+import { type Api, apiKey, UNAUTHORIZED_EVENT } from "@/api/client"
+import { ApiKeyForm } from "@/ApiKeyForm"
 import { Balance } from "@/Balance"
 import { Expenses } from "@/Expenses"
 import { Button } from "@/components/ui/button"
@@ -15,9 +16,23 @@ export default function App({ api }: { api: Api }) {
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   )
+  const [hasKey, setHasKey] = useState(() => apiKey.get() !== null)
+
+  useEffect(() => {
+    const forget = () => setHasKey(false)
+    window.addEventListener(UNAUTHORIZED_EVENT, forget)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, forget)
+  }, [])
+
+  function save(key: string) {
+    apiKey.set(key)
+    queryClient.clear()
+    setHasKey(true)
+  }
+
   return (
     <QueryClientProvider client={queryClient}>
-      <Screen api={api} />
+      {hasKey ? <Screen api={api} /> : <ApiKeyForm onSave={save} />}
       <Toaster theme="light" position="bottom-right" />
     </QueryClientProvider>
   )
