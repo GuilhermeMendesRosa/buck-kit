@@ -44,7 +44,12 @@ Requisitos: Rust (rustup), Node 22 e npm. A API escuta em `127.0.0.1:3000`; o Vi
 - **Web:** `cd web && npm test -- --run` · um arquivo: `npx vitest run src/App.test.tsx` · tipos: `npx tsc -b --noEmit` · build: `npm run build`.
 - **Contrato (ADR 0005):** mudou a API, rode `cd api && cargo run --bin openapi > openapi.json` e `cd web && npm run gen:api`. O teste `openapi_json_is_up_to_date` falha se o `openapi.json` estiver velho.
 
+- **Deploy ([ADR 0015](architecture/0015-deploy-e-backup.md)):** push na `main` faz tudo. A Vercel builda o `web/` (projeto `buck-kit`, Root Directory `web`); o workflow `deploy-api` builda e troca o binário na VPS quando `api/` ou `deploy/` mudam. Operação da VPS (logs, API key, backup, rollback) está em [`deploy/README.md`](deploy/README.md).
+
 Armadilhas:
+
+- Toda rota `/api/*` exige `Authorization: Bearer <key>`, menos `/api/health` ([ADR 0014](architecture/0014-autenticacao-por-api-key.md)). Nos testes da API, use o helper `authed(pool)`.
+- Scripts e unit em `deploy/` são copiados à mão para a VPS: o CI só troca o binário.
 
 - O `web/` usa TypeScript 5.9, não o 7 do template do Vite: o `openapi-typescript` depende da API JS do TypeScript 5.
 - O sqlx 0.9 só aceita SQL em string estática (`&'static str`); nada de `format!` em query.
