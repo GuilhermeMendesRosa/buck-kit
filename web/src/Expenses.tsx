@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useId, useState } from "react"
 
 import type { Api, Schemas } from "@/api/client"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { EntryDialog, type EntryTarget } from "@/EntryDialog"
 import { KindDot, LimitRuler } from "@/LimitRuler"
 import {
@@ -33,7 +32,6 @@ type Column = "Pagamento" | "Desde" | "Parcela" | "Data"
 
 type KindView = {
   tab: string
-  short: string
   /** As duas colunas do meio, na ordem do mockup. */
   columns: [Column, Column]
   valueHead: string
@@ -47,7 +45,6 @@ const KINDS: [ExpenseKind, KindView][] = [
     "recurring",
     {
       tab: "Recorrente",
-      short: "Recorr.",
       columns: ["Pagamento", "Desde"],
       valueHead: "Valor",
       footer: "Total recorrente",
@@ -59,7 +56,6 @@ const KINDS: [ExpenseKind, KindView][] = [
     "installment",
     {
       tab: "Parcelamento",
-      short: "Parcelas",
       columns: ["Parcela", "Pagamento"],
       valueHead: "Valor da parcela",
       footer: "Total parcelado no mês",
@@ -71,7 +67,6 @@ const KINDS: [ExpenseKind, KindView][] = [
     "one_off",
     {
       tab: "Pontual",
-      short: "Pontual",
       columns: ["Data", "Pagamento"],
       valueHead: "Valor",
       footer: "Total pontual",
@@ -83,7 +78,6 @@ const KINDS: [ExpenseKind, KindView][] = [
     "estimate",
     {
       tab: "Estimativas",
-      short: "Estimat.",
       columns: ["Pagamento", "Desde"],
       valueHead: "Valor previsto",
       footer: "Total estimado",
@@ -144,7 +138,6 @@ type ExpensesProps = {
 }
 
 export function Expenses({ api, month, view, categories, unified }: ExpensesProps) {
-  const [tab, setTab] = useState<ExpenseKind>("recurring")
   const [entry, setEntry] = useState<EntryTarget | null>(null)
   const [filters, setFilters] = useState(NO_FILTERS)
   const [sort, setSort] = useState<Sort>("category")
@@ -160,8 +153,12 @@ export function Expenses({ api, month, view, categories, unified }: ExpensesProp
   const rulerTotals = kindTotals(view.expenses.filter((expense) => !expense.planned))
   const { spent_cents, limit_cents, planned_cents } = view.summary
   const emoji = (id: number) => categories.find((category) => category.id === id)?.emoji || "❔"
-  const newLabel = tab === "estimate" ? "+ Nova estimativa" : "+ Novo gasto"
-  const add = () => setEntry({ entity: "expense", kind: tab })
+  const add = (kind: ExpenseKind) => setEntry({ entity: "expense", kind })
+  const panels = KINDS.map(([kind, kindView]) => ({
+    kind,
+    kindView,
+    items: shown.filter((expense) => expense.kind === kind),
+  })).filter(({ items }) => !filtered || items.length > 0)
   const edit = (item: Expense) => setEntry({ entity: "expense", kind: item.kind, item })
 
   return (
@@ -186,60 +183,47 @@ export function Expenses({ api, month, view, categories, unified }: ExpensesProp
         </div>
       )}
 
-      <Tabs value={tab} onValueChange={(value) => setTab(value as ExpenseKind)} className="gap-4 sm:gap-6">
-        <div className="flex items-center justify-between">
-          <TabsList className="h-11 w-full border border-border bg-card sm:h-10 sm:w-auto">
-            {KINDS.map(([kind, { tab: label, short }]) => (
-              <TabsTrigger
-                key={kind}
-                value={kind}
-                aria-label={label}
-                className="flex-col gap-0.5 px-0 text-xs data-active:bg-secondary data-active:font-semibold data-active:text-primary data-active:shadow-none sm:flex-row sm:gap-2 sm:px-3 sm:text-sm"
-              >
-                <KindDot kind={kind} />
-                <span className="sm:hidden">{short}</span>
-                <span className="hidden sm:inline">{label}</span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <Button className="hidden sm:inline-flex" onClick={add}>
-            {newLabel}
-          </Button>
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <FilterBar
+            filters={filters}
+            onFilters={setFilters}
+            sort={sort}
+            onSort={setSort}
+            categories={monthCategories}
+            filtered={filtered}
+            onClear={clear}
+          />
         </div>
+        <Button className="hidden sm:inline-flex" onClick={() => add("one_off")}>
+          + Novo gasto
+        </Button>
+      </div>
 
-        <FilterBar
-          filters={filters}
-          onFilters={setFilters}
-          sort={sort}
-          onSort={setSort}
-          categories={monthCategories}
-          filtered={filtered}
-          onClear={clear}
-        />
+      {filtered && <MobileTotal cents={sumCents(shown)} onClear={clear} />}
 
-        {KINDS.map(([kind, kindView]) => (
-          <TabsContent key={kind} value={kind}>
-            <KindPanel
-              kind={kind}
-              view={kindView}
-              items={shown.filter((expense) => expense.kind === kind)}
-              hasAny={view.expenses.some((expense) => expense.kind === kind)}
-              filtered={filtered}
-              onClear={clear}
-              emoji={emoji}
-              onAdd={add}
-              newLabel={newLabel}
-              onEdit={edit}
-            />
-          </TabsContent>
-        ))}
-      </Tabs>
+      {panels.length === 0 ? (
+        <FilteredEmpty onClear={clear} />
+      ) : (
+        panels.map(({ kind, kindView, items }) => (
+          <KindPanel
+            key={kind}
+            kind={kind}
+            view={kindView}
+            items={items}
+            filtered={filtered}
+            emoji={emoji}
+            onAdd={() => add(kind)}
+            onEdit={edit}
+          />
+        ))
+      )}
 
       <Button
         className="fixed right-5 bottom-[calc(5rem+env(safe-area-inset-bottom))] h-12 rounded-full px-5 shadow-[0_10px_24px_-6px_rgb(119_56_178/0.45)] sm:hidden"
-        onClick={add}
+        onClick={() => add("one_off")}
       >
-        {newLabel}
+        + Novo gasto
       </Button>
 
       <EntryDialog
@@ -361,28 +345,40 @@ type KindPanelProps = {
   kind: ExpenseKind
   view: KindView
   items: Expense[]
-  /** A aba tem gastos no mês, antes dos filtros. */
-  hasAny: boolean
   filtered: boolean
-  onClear: () => void
   emoji: (categoryId: number) => string
-  newLabel: string
   onAdd: () => void
   onEdit: (item: Expense) => void
 }
 
-function KindPanel({ kind, view, items, hasAny, filtered, onClear, emoji, newLabel, onAdd, onEdit }: KindPanelProps) {
-  if (items.length === 0 && hasAny) return <FilteredEmpty onClear={onClear} />
-  if (items.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed border-input p-8 text-center">
-        <div className="font-display text-lg font-semibold">{view.empty}</div>
-        <Button className="mt-4" onClick={onAdd}>
-          {newLabel}
+/** Um tipo de gasto: cabeçalho com o total e o "+", e a lista (celular) ou a tabela (tablet em diante). */
+function KindPanel({ kind, view, items, filtered, emoji, onAdd, onEdit }: KindPanelProps) {
+  const titleId = useId()
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <KindDot kind={kind} />
+        <h2 id={titleId} className="font-display text-base font-semibold sm:text-lg">
+          {view.tab}
+        </h2>
+        <span className="ml-auto text-sm font-semibold tabular-nums">{formatMoney(sumCents(items))}</span>
+        <Button variant="outline" size="sm" aria-label={`Adicionar ${view.tab.toLowerCase()}`} onClick={onAdd}>
+          <span className="sm:hidden">+</span>
+          <span className="hidden sm:inline">+ Adicionar</span>
         </Button>
       </div>
-    )
-  }
+      {items.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-input p-4 text-center text-sm text-muted-foreground">
+          {view.empty}
+        </p>
+      ) : (
+        <KindItems kind={kind} view={view} items={items} filtered={filtered} emoji={emoji} onEdit={onEdit} />
+      )}
+    </section>
+  )
+}
+
+function KindItems({ kind, view, items, filtered, emoji, onEdit }: Omit<KindPanelProps, "onAdd">) {
   const estimate = kind === "estimate"
   const regular = items.filter((item) => !item.planned)
   const planned = items.filter((item) => item.planned)
@@ -391,13 +387,6 @@ function KindPanel({ kind, view, items, hasAny, filtered, onClear, emoji, newLab
   )
   return (
     <div className="flex flex-col gap-4">
-      <MobileTotal
-        label={`${view.short === "Parcelas" ? "Parcelas" : view.tab} no mês`}
-        cents={sumCents(items)}
-        filtered={filtered}
-        onClear={onClear}
-      />
-
       {regular.length > 0 && (
         <MobileList
           items={regular}
@@ -472,7 +461,7 @@ function KindPanel({ kind, view, items, hasAny, filtered, onClear, emoji, newLab
   )
 }
 
-/** A aba tem gastos, mas nenhum passa nos filtros. */
+/** O mês tem gastos, mas nenhum passa nos filtros. */
 function FilteredEmpty({ onClear }: { onClear: () => void }) {
   return (
     <div className="rounded-lg border border-dashed border-input p-8 text-center">
@@ -484,33 +473,17 @@ function FilteredEmpty({ onClear }: { onClear: () => void }) {
   )
 }
 
-/** Total da aba no celular; com filtro, soma só os filtrados e oferece limpar. */
-function MobileTotal({
-  label,
-  cents,
-  filtered,
-  onClear,
-}: {
-  label: string
-  cents: number
-  filtered: boolean
-  onClear: () => void
-}) {
+/** Com filtro, no celular: a soma dos filtrados de todos os tipos e o atalho para limpar. */
+function MobileTotal({ cents, onClear }: { cents: number; onClear: () => void }) {
   return (
     <div className="flex justify-between text-sm sm:hidden">
-      <span className={filtered ? "font-medium text-primary" : "text-muted-foreground"}>
-        {filtered ? "Total filtrado" : label}
-      </span>
+      <span className="font-medium text-primary">Total filtrado</span>
       <span className="flex items-center gap-2">
-        {filtered && (
-          <>
-            <button type="button" className="font-medium text-primary" onClick={onClear}>
-              Limpar
-            </button>
-            <span className="text-muted-foreground">·</span>
-          </>
-        )}
-        <span className={cn("font-semibold tabular-nums", filtered && "text-primary")}>{formatMoney(cents)}</span>
+        <button type="button" className="font-medium text-primary" onClick={onClear}>
+          Limpar
+        </button>
+        <span className="text-muted-foreground">·</span>
+        <span className="font-semibold tabular-nums text-primary">{formatMoney(cents)}</span>
       </span>
     </div>
   )

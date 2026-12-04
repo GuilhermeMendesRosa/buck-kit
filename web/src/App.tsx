@@ -99,7 +99,10 @@ function Screen({ api }: { api: Api }) {
   return (
     <Tabs value={tab} onValueChange={setTab} className="min-h-svh gap-0">
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-3 pb-4 sm:h-16 sm:flex-nowrap sm:border-b sm:border-border sm:px-8 sm:pb-0">
-        <div className="hidden font-display text-lg font-bold text-primary sm:block">buck-kit</div>
+        <div className="hidden items-center gap-2 font-display text-lg font-bold text-primary sm:flex">
+          <img src="/apple-touch-icon.png?v=1" alt="" className="size-8 rounded-[22%]" />
+          buck-kit
+        </div>
         <div className="flex w-full items-center justify-between gap-1 sm:w-auto">
           <Button variant="ghost" size="icon-lg" aria-label="Mês anterior" onClick={() => go(-1)}>
             ‹
@@ -118,14 +121,14 @@ function Screen({ api }: { api: Api }) {
         aria-label="Navegação"
         className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:hidden"
       >
-        <NavTabs tabs={tabs} className="h-12 w-full" />
+        <NavTabs tabs={tabs} className="w-full group-data-horizontal/tabs:h-14 *:text-base" />
       </nav>
 
       <main className={cn("mx-auto w-full px-5 pt-2 pb-24 sm:px-8 sm:pt-8 sm:pb-8", wide ? "max-w-7xl" : "max-w-5xl")}>
         {view.data ? (
           <>
             {wide && (
-              <TabsContent value="month" className="grid items-start gap-8 lg:grid-cols-[400px_1fr]">
+              <TabsContent value="month" className="grid items-start gap-8 lg:grid-cols-[460px_1fr]">
                 <Balance api={api} month={month} view={view.data} compact />
                 <Expenses api={api} month={month} view={view.data} categories={categories.data || []} unified />
               </TabsContent>

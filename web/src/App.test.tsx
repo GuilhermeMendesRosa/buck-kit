@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { reais, savingsColor } from "./Analysis"
+import { moneyTooltip, pieSlices, reais, savingsColor } from "./Analysis"
 import App from "./App"
 import { createApi, type Schemas } from "./api/client"
 
@@ -429,7 +429,7 @@ const withExpenses: Schemas["MonthView"] = {
 }
 
 describe("Gastos", () => {
-  it("mantém a aba Parcelamento ao trocar de mês", async () => {
+  it("mostra os quatro tipos de gasto juntos, sem abas, também ao trocar de mês", async () => {
     const user = userEvent.setup()
     renderApp({
       "GET /api/months/2026-12": withExpenses,
@@ -437,12 +437,15 @@ describe("Gastos", () => {
     })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
+
+    const kinds = ["Recorrente", "Parcelamento", "Pontual", "Estimativas"]
+    expect(screen.getAllByRole("region", { name: /^(Recorrente|Parcelamento|Pontual|Estimativas)$/ }).map((region) => region.querySelector("h2")?.textContent)).toEqual(kinds)
+    for (const kind of kinds) expect(screen.queryByRole("tab", { name: kind })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Próximo mês" }))
 
     expect(await screen.findByText("Janeiro/27")).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole("tab", { name: /Parcelamento/ })).toHaveAttribute("aria-selected", "true"))
+    for (const kind of kinds) expect(screen.getByRole("region", { name: kind })).toBeInTheDocument()
   })
 
   it("barra de baixo troca para Gastos", async () => {
@@ -453,7 +456,7 @@ describe("Gastos", () => {
     const nav = screen.getByRole("navigation", { name: "Navegação" })
     await user.click(within(nav).getByRole("tab", { name: "Gastos" }))
 
-    expect(screen.getByRole("tabpanel", { name: /Recorrente/ })).toBeInTheDocument()
+    expect(screen.getByRole("region", { name: /Recorrente/ })).toBeInTheDocument()
   })
 
   it("lista cada tipo de gasto na sua aba com k/N", async () => {
@@ -462,29 +465,37 @@ describe("Gastos", () => {
     await screen.findByText(/Ainda dá pra gastar/)
 
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    let panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    let panel = screen.getByRole("region", { name: /Recorrente/ })
     expect(within(panel).getAllByText("Academia").length).toBeGreaterThan(0)
     expect(within(panel).queryByText("Pneus")).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
-    panel = screen.getByRole("tabpanel", { name: /Parcelamento/ })
+    panel = screen.getByRole("region", { name: /Parcelamento/ })
     expect(within(panel).getAllByText("Pneus").length).toBeGreaterThan(0)
     expect(within(panel).getAllByText("2 de 4").length).toBeGreaterThan(0)
 
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
-    panel = screen.getByRole("tabpanel", { name: /Pontual/ })
+    panel = screen.getByRole("region", { name: /Pontual/ })
     expect(within(panel).getAllByText("02/12").length).toBeGreaterThan(0)
     expect(within(panel).getAllByText("−R$ 15,30").length).toBeGreaterThan(0)
     expect(within(panel).getAllByText("R$ 33,40").length).toBeGreaterThan(0)
 
-    await user.click(screen.getByRole("tab", { name: /Estimativas/ }))
-    panel = screen.getByRole("tabpanel", { name: /Estimativas/ })
+    panel = screen.getByRole("region", { name: /Estimativas/ })
     expect(within(panel).getByText("Previsões que já contam no gasto do mês, até você encerrar.")).toBeInTheDocument()
     expect(within(panel).getAllByText("Mercado").length).toBeGreaterThan(0)
-    expect(screen.getAllByRole("button", { name: "+ Nova estimativa" }).length).toBeGreaterThan(0)
+    expect(within(panel).getByRole("button", { name: "Adicionar estimativas" })).toBeInTheDocument()
   })
 
-  it("novo gasto vem com Crédito e ❔", async () => {
+  it("o botão flutuante do celular também abre o novo gasto em Pontual", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
+
+    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" }).at(-1)!)
+    const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    expect(within(dialog).getByRole("tab", { name: /Pontual/ })).toHaveAttribute("aria-selected", "true")
+  })
+
+  it("novo gasto vem em Pontual, com Crédito e ❔", async () => {
     const user = userEvent.setup()
     const server = renderApp({
       "GET /api/months/2026-12": withExpenses,
@@ -492,10 +503,10 @@ describe("Gastos", () => {
     })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
     const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    expect(within(dialog).getByRole("tab", { name: /Pontual/ })).toHaveAttribute("aria-selected", "true")
     expect(within(dialog).getByText("Entra em Dezembro/26.")).toBeInTheDocument()
     expect(within(dialog).getByLabelText("Pagamento")).toHaveTextContent("Crédito")
     expect(within(dialog).getByLabelText("Categoria")).toHaveTextContent("❔ Outros")
@@ -541,8 +552,7 @@ describe("Gasto planejado", () => {
     const ruler = screen.getByRole("img", { name: "Régua do limite" })
     expect(ruler.querySelector("[data-kind=one_off]")).toHaveStyle({ width: `${(3_340 / 300_000) * 100}%` })
 
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
-    const panel = screen.getByRole("tabpanel", { name: /Pontual/ })
+    const panel = screen.getByRole("region", { name: /Pontual/ })
     const table = within(panel).getByRole("table")
     const rows = within(table).getAllByRole("row").map((row) => row.textContent)
     expect(rows.map((text) => text?.replace(/\s/g, " "))).toEqual([
@@ -559,7 +569,7 @@ describe("Gasto planejado", () => {
     expect(group).toHaveAttribute("colspan", "6")
     expect(group).toHaveClass("text-xs", "font-semibold", "uppercase", "tracking-wide", "text-muted-foreground")
 
-    expect(within(panel).getByText("Pontual no mês").nextSibling).toHaveTextContent("R$ 5.033,40")
+    expect(within(panel).getByRole("heading", { name: "Pontual" }).nextSibling).toHaveTextContent("R$ 5.033,40")
     const mobileLine = within(panel).getByText("Planejado (fora do limite)", { selector: "span" })
     expect(mobileLine.nextSibling).toHaveTextContent("R$ 5.000,00")
     const plannedCard = within(panel).getByRole("button", { name: /^iPhone/ }).closest("[data-slot=card]")
@@ -573,7 +583,7 @@ describe("Gasto planejado", () => {
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
 
-    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    const panel = screen.getByRole("region", { name: /Recorrente/ })
     expect(within(panel).queryByText("No limite")).not.toBeInTheDocument()
     expect(within(panel).queryByText(/Planejado/)).not.toBeInTheDocument()
   })
@@ -583,9 +593,8 @@ describe("Gasto planejado", () => {
     renderApp({ "GET /api/months/2026-12": { ...withPlanned, expenses: [iphone] } })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
-    const panel = screen.getByRole("tabpanel", { name: /Pontual/ })
+    const panel = screen.getByRole("region", { name: /Pontual/ })
     const mobileCards = Array.from(panel.querySelectorAll("[data-slot=card].sm\\:hidden"))
     expect(mobileCards).toHaveLength(1)
     expect(mobileCards[0]).toHaveClass("border-dashed")
@@ -630,7 +639,6 @@ describe("Gasto planejado", () => {
     })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     await user.click(screen.getByRole("button", { name: "Editar iPhone" }))
     const dialog = await screen.findByRole("dialog", { name: "Editar gasto" })
@@ -656,7 +664,7 @@ describe("Edição e erros", () => {
   const openExpenses = async (user: ReturnType<typeof userEvent.setup>, tab: RegExp) => {
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: tab }))
+    return screen.getByRole("region", { name: tab })
   }
 
   it("abre o mês corrente quando a URL não tem ?m=", async () => {
@@ -803,15 +811,15 @@ describe("Edição e erros", () => {
     expect(del?.search).toBe("?month=2026-12")
   })
 
-  it("novo parcelamento mostra a parcela do mês e a última", async () => {
+  it("o + do card Parcelamento abre o novo gasto em Parcelas, com a parcela do mês e a última", async () => {
     const user = userEvent.setup()
     const server = renderApp({
       "GET /api/months/2026-12": withExpenses,
       "POST /api/expenses": () => [201, { id: 21 }],
     })
-    await openExpenses(user, /Parcelamento/)
+    const panel = await openExpenses(user, /Parcelamento/)
 
-    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    await user.click(within(panel).getByRole("button", { name: "Adicionar parcelamento" }))
     const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
     expect(within(dialog).getByRole("tab", { name: /Parcelas/ })).toHaveAttribute("aria-selected", "true")
     await user.type(within(dialog).getByLabelText("Nome"), "Cadeira")
@@ -909,7 +917,7 @@ describe("Edição e erros", () => {
       discount_cents: 4_000,
     })
 
-    const panel = screen.getByRole("tabpanel", { name: /Parcelamento/ })
+    const panel = screen.getByRole("region", { name: /Parcelamento/ })
     expect(await within(panel).findByText("+4 antecipadas · −R$ 40,00")).toBeInTheDocument()
     const row = within(panel).getByText("Notebook", { selector: "td" }).closest("tr") as HTMLElement
     expect(within(row).getByText("R$ 2.210,00")).toBeInTheDocument()
@@ -1058,7 +1066,6 @@ describe("Valores e totais", () => {
     })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     for (const typed of ["-15,30", "abc"]) {
       await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
@@ -1087,7 +1094,6 @@ describe("Valores e totais", () => {
     renderApp({ "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     const footer = screen.getByText("Total pontual").closest("tr") as HTMLElement
     expect(within(footer).getByText("R$ 33,40")).toBeInTheDocument()
@@ -1102,7 +1108,6 @@ describe("Valores e totais", () => {
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [old] } })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
 
     await user.click(screen.getByRole("button", { name: "Editar Notebook" }))
     const dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
@@ -1138,8 +1143,7 @@ describe("Contrato visual do mockup", () => {
   })
   const goTo = async (user: ReturnType<typeof userEvent.setup>, tab: RegExp) => {
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: tab }))
-    return screen.getByRole("tabpanel", { name: tab })
+    return screen.getByRole("region", { name: tab })
   }
   const pickOption = async (user: ReturnType<typeof userEvent.setup>, trigger: HTMLElement, name: string) => {
     Element.prototype.hasPointerCapture ??= () => false
@@ -1213,21 +1217,21 @@ describe("Contrato visual do mockup", () => {
     expect(within(panel).getAllByText("❔").length).toBeGreaterThan(0)
   })
 
-  it("lista do celular mostra o total e o detalhe de cada tipo", async () => {
+  it("cabeçalho do card mostra o total do tipo e a lista do celular o detalhe", async () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
 
     let panel = await goTo(user, /Recorrente/)
-    expect(within(panel).getByText("Recorrente no mês")).toBeInTheDocument()
+    expect(within(panel).getByRole("heading", { name: "Recorrente" }).nextSibling).toHaveTextContent("R$ 129,90")
     expect(within(panel).getByText("desde Janeiro/25, crédito")).toBeInTheDocument()
     panel = await goTo(user, /Parcelamento/)
-    expect(within(panel).getByText("Parcelas no mês")).toBeInTheDocument()
+    expect(within(panel).getByRole("heading", { name: "Parcelamento" }).nextSibling).toHaveTextContent("R$ 312,50")
     expect(within(panel).getByText("2 de 4, crédito")).toBeInTheDocument()
     panel = await goTo(user, /Pontual/)
     expect(within(panel).getByText("02/12, débito")).toBeInTheDocument()
     panel = await goTo(user, /Estimativas/)
-    expect(within(panel).getByText("Estimativas no mês")).toBeInTheDocument()
+    expect(within(panel).getByRole("heading", { name: "Estimativas" }).nextSibling).toHaveTextContent("R$ 400,00")
     expect(within(panel).getAllByRole("list")[0].closest("[data-slot=card]")).toHaveClass("border-dashed")
     panel = await goTo(user, /Recorrente/)
     expect(within(panel).getAllByRole("list")[0].closest("[data-slot=card]")).not.toHaveClass("border-dashed")
@@ -1338,8 +1342,8 @@ describe("Contrato visual do mockup", () => {
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
 
-    expect(screen.getByRole("tab", { name: /Estimativas/ }).querySelector("i")).toHaveClass("outline-est")
-    expect(screen.getByRole("tab", { name: /Recorrente/ }).querySelector("i")).not.toHaveClass("outline-est")
+    expect(screen.getByRole("region", { name: /Estimativas/ }).querySelector("i")).toHaveClass("outline-est")
+    expect(screen.getByRole("region", { name: /Recorrente/ }).querySelector("i")).not.toHaveClass("outline-est")
   })
 
   it("abas de tipo do diálogo: bolinhas só no gasto; entrada fixa sem pagamento", async () => {
@@ -1354,7 +1358,7 @@ describe("Contrato visual do mockup", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancelar" }))
 
     await goTo(user, /Recorrente/)
-    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    await user.click(screen.getByRole("button", { name: "Adicionar recorrente" }))
     dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
     expect(within(dialog).getByRole("tab", { name: /Recorrente/ }).querySelector("i")).not.toBeNull()
     expect(within(dialog).getByLabelText("Começa em")).toBeInTheDocument()
@@ -1377,7 +1381,7 @@ describe("Contrato visual do mockup", () => {
     await screen.findByText(/Ainda dá pra gastar/)
     await goTo(user, /Parcelamento/)
 
-    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    await user.click(screen.getByRole("button", { name: "Adicionar parcelamento" }))
     const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
     await user.type(within(dialog).getByLabelText("Nome"), "Fone")
     await user.type(within(dialog).getByLabelText("Valor da parcela"), "90")
@@ -1416,7 +1420,6 @@ describe("Cor do valor", () => {
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [...withExpenses.expenses, zero] } })
     await screen.findByText(/Ainda dá pra gastar/)
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     const row = screen.getByText("Brinde", { selector: "td" }).closest("tr") as HTMLElement
     expect(within(row).getByText("R$ 0,00")).not.toHaveClass("text-positive")
@@ -1521,14 +1524,27 @@ describe("Análise", () => {
     expect(within(await card("Onde foi o dinheiro")).getAllByRole("listitem")[0]).toHaveTextContent(/^❔R\$ 1\.000,00/)
   })
 
-  it("a barrinha é proporcional à maior categoria e estorno fica sem barra", async () => {
+  it("a bolinha da legenda tem a cor da fatia e estorno fica cinza", async () => {
     const refund = trend("2026-12", {}, [[6, 300_000], [17, 100_000], [999, -6_000]])
     await openAnalysis({ "GET /api/trends": [refund] })
 
-    const bars = within(await card("Onde foi o dinheiro"))
+    const dots = within(await card("Onde foi o dinheiro"))
       .getAllByRole("listitem")
-      .map((row) => (row.querySelector("[style]") as HTMLElement).style.width)
-    expect(bars).toEqual(["100%", `${(100_000 / 300_000) * 100}%`, "0%"])
+      .map((row) => (row.querySelector("[style]") as HTMLElement).style.background)
+    expect(dots).toEqual(["var(--rec)", "var(--par)", "var(--est)"])
+  })
+
+  it("na legenda, da 8ª categoria em diante a bolinha fica cinza, como a fatia Outras", async () => {
+    const many = trend("2026-12", {}, Array.from({ length: 8 }, (_, i): [number, number] => [i + 1, (8 - i) * 1_000]))
+    await openAnalysis({ "GET /api/trends": [many] })
+
+    const dots = within(await card("Onde foi o dinheiro"))
+      .getAllByRole("listitem")
+      .map((row) => (row.querySelector("[style]") as HTMLElement).style.background)
+    expect(dots).toHaveLength(8)
+    expect(new Set(dots.slice(0, 7)).size).toBe(7)
+    expect(dots.slice(0, 7)).not.toContain("var(--est)")
+    expect(dots[7]).toBe("var(--est)")
   })
 
   it("ordena a comparação pela maior variação", async () => {
@@ -1674,7 +1690,7 @@ describe("Tela unificada", () => {
     const nav = screen.getByRole("navigation", { name: "Navegação" })
     expect(within(nav).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Mês", "Análise"])
     expect(within(nav).getByRole("tab", { name: "Mês" })).toHaveAttribute("aria-selected", "true")
-    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    const panel = screen.getByRole("region", { name: /Recorrente/ })
     expect(within(panel).getByRole("table")).toHaveTextContent("Academia")
     expect(screen.getByRole("main")).toHaveClass("max-w-7xl")
     const hero = screen.getAllByText("R$ 549,10")[0]
@@ -1692,7 +1708,7 @@ describe("Tela unificada", () => {
     })
     await screen.findByText(/Ainda dá pra gastar/)
 
-    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    const panel = screen.getByRole("region", { name: /Recorrente/ })
     expect(within(panel).getByRole("table")).toHaveTextContent("Academia")
   })
 
@@ -1701,7 +1717,7 @@ describe("Tela unificada", () => {
     renderApp({ "GET /api/categories": () => [500] as Reply, "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
 
-    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    const panel = screen.getByRole("region", { name: /Recorrente/ })
     expect(within(panel).getByRole("table")).toHaveTextContent("❔")
   })
 
@@ -1766,7 +1782,7 @@ describe("Filtros e ordenação", () => {
     await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     return user
   }
-  const panel = (tab: RegExp) => screen.getByRole("tabpanel", { name: tab })
+  const panel = (tab: RegExp) => screen.getByRole("region", { name: tab })
   /** Nomes na ordem da tabela do desktop. */
   const names = (tab = /Recorrente/) =>
     within(within(panel(tab)).getByRole("table"))
@@ -1794,6 +1810,14 @@ describe("Filtros e ordenação", () => {
     expect(names()).toEqual(["Academia", "Netflix", "Spotify", "Café", "Seguro", "iCloud", "Curso", "Viagem"])
   })
 
+  it("gasto sem categoria vai para o fim mesmo chegando antes dos outros", async () => {
+    await open({
+      "GET /api/months/2026-12": { ...mixed, expenses: [recurring(60, "Seguro", 99_000, 99), ...mixed.expenses] },
+    })
+
+    expect(names()).toEqual(["Academia", "Netflix", "Spotify", "Café", "Seguro", "iCloud", "Curso", "Viagem"])
+  })
+
   it("destaca os filtros ativos e o total filtrado", async () => {
     const user = await open()
     const search = screen.getByRole("textbox", { name: "Buscar gasto" })
@@ -1801,9 +1825,7 @@ describe("Filtros e ordenação", () => {
     const payment = screen.getByRole("combobox", { name: "Filtrar por pagamento" })
     const footerLabel = () => within(panel(/Recorrente/)).getByRole("table").querySelector("tfoot td:nth-child(2)")
     const footerAmount = () => within(panel(/Recorrente/)).getByRole("table").querySelector("tfoot td:nth-child(3)")
-    const mobileAmount = () =>
-      within(panel(/Recorrente/)).getByText(/^(Recorrente no mês|Total filtrado)$/, { selector: "span" }).nextSibling
-        ?.lastChild
+    const mobileAmount = () => screen.getByText("Total filtrado", { selector: "span" }).nextSibling?.lastChild
     expect(search).not.toHaveClass("border-primary")
     expect(category).not.toHaveClass("border-primary")
     expect(category).toHaveTextContent("Categoria")
@@ -1811,7 +1833,7 @@ describe("Filtros e ordenação", () => {
     expect(footerLabel()).toHaveTextContent("Total recorrente")
     expect(footerLabel()).not.toHaveClass("text-primary")
     expect(footerAmount()).not.toHaveClass("text-primary")
-    expect(mobileAmount()).not.toHaveClass("text-primary")
+    expect(screen.queryByText("Total filtrado", { selector: "span" })).not.toBeInTheDocument()
 
     await user.type(search, "a")
     await pick(user, "Filtrar por categoria", "🏋️ Academia")
@@ -1848,8 +1870,7 @@ describe("Filtros e ordenação", () => {
     await user.click(screen.getByRole("option", { name: "🎬 Lazer" }))
 
     expect(names()).toEqual(["Netflix", "Spotify"])
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
-    expect(within(panel(/Pontual/)).getByText("Nenhum gasto com esses filtros")).toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: /Pontual/ })).not.toBeInTheDocument()
   })
 
   it("filtra por pagamento crédito e débito", async () => {
@@ -1890,16 +1911,25 @@ describe("Filtros e ordenação", () => {
     expect(screen.getByRole("button", { name: "Limpar filtros" })).toBeInTheDocument()
   })
 
+  it("filtro vale para todos os tipos: só aparecem os tipos com resultado", async () => {
+    const user = await open()
+
+    await user.type(screen.getByRole("textbox", { name: "Buscar gasto" }), "presente")
+
+    expect(screen.getAllByRole("region", { name: /^(Recorrente|Parcelamento|Pontual|Estimativas)$/ }).map((region) => region.querySelector("h2")?.textContent)).toEqual(["Pontual"])
+    expect(names(/Pontual/)).toEqual(["Presente mãe"])
+  })
+
   it("mostra Nenhum gasto com esses filtros e limpa ao clicar em Limpar filtros", async () => {
     const user = await open()
-    await user.click(screen.getByRole("tab", { name: /Estimativas/ }))
 
     await user.type(screen.getByRole("textbox", { name: "Buscar gasto" }), "uber")
 
-    const empty = panel(/Estimativas/)
-    expect(within(empty).getByText("Nenhum gasto com esses filtros")).toBeInTheDocument()
-    expect(within(empty).queryByText("Nenhuma estimativa neste mês")).not.toBeInTheDocument()
-    expect(within(empty).queryByRole("button", { name: "+ Nova estimativa" })).not.toBeInTheDocument()
+    expect(screen.queryAllByRole("region", { name: /^(Recorrente|Parcelamento|Pontual|Estimativas)$/ })).toHaveLength(0)
+    expect(screen.getByText("Nenhum gasto com esses filtros")).toBeInTheDocument()
+    expect(screen.queryByText("Nenhuma estimativa neste mês")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Adicionar estimativas" })).not.toBeInTheDocument()
+    const empty = screen.getByText("Nenhum gasto com esses filtros").parentElement as HTMLElement
     await user.click(within(empty).getByRole("button", { name: "Limpar filtros" }))
 
     expect(screen.getByRole("textbox", { name: "Buscar gasto" })).toHaveValue("")
@@ -1907,23 +1937,23 @@ describe("Filtros e ordenação", () => {
     expect(screen.queryByRole("button", { name: "Limpar filtros" })).not.toBeInTheDocument()
   })
 
-  it("aba sem gasto nenhum continua com o vazio de hoje, mesmo com filtro", async () => {
+  it("tipo sem gasto mostra o card vazio com o +, e some com filtro", async () => {
     const user = await open({ "GET /api/months/2026-12": { ...mixed, expenses: mixed.expenses.filter((e) => e.kind !== "installment") } })
-    await pick(user, "Filtrar por pagamento", "Crédito")
-    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
-
     expect(within(panel(/Parcelamento/)).getByText("Nenhum parcelamento neste mês")).toBeInTheDocument()
+    expect(within(panel(/Parcelamento/)).getByRole("button", { name: "Adicionar parcelamento" })).toBeInTheDocument()
+
+    await pick(user, "Filtrar por pagamento", "Crédito")
+
+    expect(screen.queryByRole("region", { name: /Parcelamento/ })).not.toBeInTheDocument()
   })
 
-  it("mantém os filtros ao trocar de aba de tipo e de mês", async () => {
+  it("mantém os filtros ao trocar de mês", async () => {
     const user = await open({ "GET /api/months/2027-01": { ...mixed, month: "2027-01" } })
     await pick(user, "Filtrar por pagamento", "Débito")
-    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
     expect(names(/Pontual/)).toEqual(["Presente mãe"])
 
     await user.click(screen.getByRole("button", { name: "Próximo mês" }))
     expect(await screen.findByText("Janeiro/27")).toBeInTheDocument()
-    await user.click(screen.getByRole("tab", { name: /Recorrente/ }))
 
     expect(screen.getByRole("combobox", { name: "Filtrar por pagamento" })).toHaveTextContent("Débito")
     expect(names()).toEqual(["Academia", "Netflix", "Curso"])
@@ -1931,17 +1961,20 @@ describe("Filtros e ordenação", () => {
 
   it("mostra os controles de filtro no celular e o total filtrado na lista", async () => {
     const user = await open()
-    expect(within(panel(/Recorrente/)).getByText("Recorrente no mês")).toBeInTheDocument()
+    const heading = () => within(panel(/Recorrente/)).getByRole("heading", { name: "Recorrente" })
+    expect(heading().nextSibling).toHaveTextContent("R$ 2.752,60")
 
     await pick(user, "Filtrar por pagamento", "Crédito")
 
     const recorrente = panel(/Recorrente/)
-    const total = within(recorrente).getByText("Total filtrado", { selector: "span" })
-    expect(total.nextSibling).toHaveTextContent("R$ 2.066,80")
+    const total = screen.getByText("Total filtrado", { selector: "span" })
+    expect(total.nextSibling).toHaveTextContent("R$ 2.466,80")
+    expect(heading().nextSibling).toHaveTextContent("R$ 2.066,80")
     expect(within(recorrente).queryByRole("button", { name: /^Netflix/ })).not.toBeInTheDocument()
     expect(within(recorrente).getByRole("button", { name: /^Spotify/ })).toBeInTheDocument()
-    await user.click(within(recorrente).getByRole("button", { name: "Limpar" }))
-    expect(within(panel(/Recorrente/)).getByText("Recorrente no mês")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Limpar" }))
+    expect(screen.queryByText("Total filtrado", { selector: "span" })).not.toBeInTheDocument()
+    expect(heading().nextSibling).toHaveTextContent("R$ 2.752,60")
   })
 })
 
@@ -1950,6 +1983,38 @@ describe("Análise: regras dos gráficos", () => {
     expect(reais(1_230_000)).toBe("12k")
     expect(reais(150_000)).toBe("2k")
     expect(reais(0)).toBe("0k")
+  })
+
+  const name = (id: number) => `cat ${id}`
+
+  it("pizza: uma fatia colorida por categoria, até 7, maior primeiro", () => {
+    const slices = pieSlices([{ category_id: 1, cents: 100 }, { category_id: 2, cents: 300 }, { category_id: 3, cents: 200 }], name)
+    expect(slices.map((slice) => [slice.id, slice.name, slice.cents])).toEqual([[2, "cat 2", 300], [3, "cat 3", 200], [1, "cat 1", 100]])
+    expect(new Set(slices.map((slice) => slice.fill)).size).toBe(3)
+    expect(slices.map((slice) => slice.fill)).not.toContain("var(--est)")
+  })
+
+  it("pizza: da 8ª categoria em diante vira a fatia Outras, cinza, e estorno fica de fora", () => {
+    const rows = Array.from({ length: 10 }, (_, i) => ({ category_id: i + 1, cents: (10 - i) * 1_000 }))
+    const slices = pieSlices([...rows, { category_id: 99, cents: -500 }], name)
+    expect(slices).toHaveLength(8)
+    expect(slices.slice(0, 7).map((slice) => slice.id)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(slices[7]).toEqual({ id: null, name: "Outras", cents: 3_000 + 2_000 + 1_000, fill: "var(--est)" })
+  })
+
+  it("pizza: categoria zerada não vira fatia; um centavo vira, também em Outras", () => {
+    expect(pieSlices([{ category_id: 1, cents: 1 }, { category_id: 2, cents: 0 }], name).map((slice) => slice.id)).toEqual([1])
+    const rows = Array.from({ length: 8 }, (_, i) => ({ category_id: i + 1, cents: 8 - i }))
+    expect(pieSlices(rows, name).at(-1)).toEqual({ id: null, name: "Outras", cents: 1, fill: "var(--est)" })
+  })
+
+  it("tooltip dos gráficos: nome da série e valor em reais; série zerada some", () => {
+    const format = moneyTooltip({ recurring: { label: "Recorrente" } })
+    expect(format(0, "recurring")).toBeNull()
+    render(<div data-testid="known">{format(300_000, "recurring")}</div>)
+    expect(screen.getByTestId("known")).toHaveTextContent(/^RecorrenteR\$ 3\.000,00$/)
+    render(<div data-testid="unknown">{format(150, "Mercado")}</div>)
+    expect(screen.getByTestId("unknown")).toHaveTextContent(/^MercadoR\$ 1,50$/)
   })
 
   it("cor da barra da poupança", () => {

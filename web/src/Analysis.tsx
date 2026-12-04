@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useState, type ReactNode } from "react"
-import { Bar, CartesianGrid, Cell, ComposedChart, Line, XAxis, YAxis } from "recharts"
+import { Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, XAxis, YAxis, type TooltipValueType } from "recharts"
 import { toast } from "sonner"
 
 import type { Api, Schemas } from "@/api/client"
 import { LEGEND } from "@/Balance"
 import { Card } from "@/components/ui/card"
-import { ChartContainer, type ChartConfig } from "@/components/ui/chart"
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { KindDot } from "@/LimitRuler"
@@ -125,36 +125,82 @@ function ChartCard({ title, action, children }: { title: string; action?: ReactN
 
 type Label = (categoryId: number) => string
 
+/** Linha do tooltip dos gráficos: o nome da série e o valor em reais; série zerada não aparece. */
+export function moneyTooltip(config: ChartConfig) {
+  return (value: TooltipValueType | undefined, name: string | number | undefined) =>
+    Number(value) === 0 ? null : (
+      <>
+        <span className="text-muted-foreground">{config[String(name)]?.label || name}</span>
+        <span className="ml-auto font-medium text-foreground tabular-nums">{formatMoney(Number(value))}</span>
+      </>
+    )
+}
+
+const PIE_COLORS = [
+  "var(--rec)",
+  "var(--par)",
+  "var(--pon)",
+  "var(--ring)",
+  "color-mix(in oklab, var(--rec) 50%, white)",
+  "color-mix(in oklab, var(--par) 50%, white)",
+  "color-mix(in oklab, var(--pon) 50%, white)",
+]
+const OTHERS_FILL = "var(--est)"
+
+type Slice = { id: number | null; name: string; cents: number; fill: string }
+
+/** Fatias da pizza: as 7 maiores categorias com cor própria e o resto somado em "Outras" (id null), cinza. Estorno fica de fora. */
+export function pieSlices(rows: Trend["categories"], label: Label): Slice[] {
+  const positive = rows.filter((row) => row.cents > 0).sort((a, b) => b.cents - a.cents)
+  const slices: Slice[] = positive
+    .slice(0, PIE_COLORS.length)
+    .map((row, i) => ({ id: row.category_id, name: label(row.category_id), cents: row.cents, fill: PIE_COLORS[i] }))
+  const rest = positive.slice(PIE_COLORS.length).reduce((sum, row) => sum + row.cents, 0)
+  return rest > 0 ? [...slices, { id: null, name: "Outras", cents: rest, fill: OTHERS_FILL }] : slices
+}
+
 function WhereCard({ month, trend, label }: { month: string; trend?: Trend; label: Label }) {
   const rows = trend?.categories ?? []
   const total = rows.reduce((sum, row) => sum + row.cents, 0)
-  const largest = Math.max(1, ...rows.map((row) => row.cents))
+  const slices = pieSlices(rows, label)
+  const fill = (id: number) => slices.find((slice) => slice.id === id)?.fill || OTHERS_FILL
   return (
     <ChartCard title="Onde foi o dinheiro">
       <div className="-mt-2 text-sm text-muted-foreground">
         {monthLabel(month)} · {formatMoney(total)} com o planejado
       </div>
-      <ul className="flex flex-col gap-2">
-        {rows.map((row) => (
-          <li key={row.category_id} className="flex flex-col gap-1 text-sm">
-            <div className="flex justify-between gap-3">
-              <span>{label(row.category_id)}</span>
+      <div className="grid items-center gap-4 sm:grid-cols-[180px_1fr]">
+        <ChartContainer config={{}} className="mx-auto aspect-square h-44">
+          <PieChart>
+            <ChartTooltip content={<ChartTooltipContent hideLabel formatter={moneyTooltip({})} />} />
+            <Pie data={slices} dataKey="cents" nameKey="name" innerRadius={50}>
+              {slices.map((slice) => (
+                <Cell key={String(slice.id)} fill={slice.fill} />
+              ))}
+            </Pie>
+          </PieChart>
+        </ChartContainer>
+        <ul className="flex flex-col gap-2">
+          {rows.map((row) => (
+            <li key={row.category_id} className="flex items-center justify-between gap-3 text-sm">
+              <span className="flex items-center gap-2">
+                <i
+                  aria-hidden
+                  className="inline-block size-2.5 shrink-0 rounded-full"
+                  style={{ background: fill(row.category_id) }}
+                />
+                {label(row.category_id)}
+              </span>
               <span className="whitespace-nowrap tabular-nums">
                 {formatMoney(row.cents)}{" "}
                 <span className="text-muted-foreground">
                   · {total > 0 ? `${Math.round((row.cents / total) * 100)}%` : "—"}
                 </span>
               </span>
-            </div>
-            <div className="h-2 rounded-full bg-secondary">
-              <div
-                className="h-2 rounded-full bg-primary"
-                style={{ width: `${Math.max(0, (row.cents / largest) * 100)}%` }}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
+            </li>
+          ))}
+        </ul>
+      </div>
     </ChartCard>
   )
 }
@@ -207,9 +253,9 @@ function CompareCard({ month, compareMonth, onCompare, before, after, label }: C
         </Select>
       }
     >
-      <ul className="divide-y divide-border/60">
+      <ul className="grid sm:grid-cols-2 sm:gap-x-6">
         {rows.map((row) => (
-          <li key={row.id} className="flex items-center justify-between gap-3 py-2">
+          <li key={row.id} className="flex items-center justify-between gap-3 border-b border-border/60 py-2">
             <span className="min-w-0">
               <span className="block text-sm">{label(row.id)}</span>
               <span className="block text-xs text-muted-foreground tabular-nums">
@@ -219,7 +265,7 @@ function CompareCard({ month, compareMonth, onCompare, before, after, label }: C
             <Variation before={row.before} after={row.after} />
           </li>
         ))}
-        <li className="flex items-center justify-between gap-3 pt-3 font-semibold">
+        <li className="flex items-center justify-between gap-3 pt-3 font-semibold sm:col-span-2">
           <span className="text-sm">
             Total
             <span className="block text-xs font-normal text-muted-foreground tabular-nums">
@@ -264,6 +310,7 @@ function SpentCard({ month, series }: { month: string; series: Trend[] }) {
           <CartesianGrid vertical={false} />
           <XAxis dataKey="label" tickLine={false} axisLine={false} />
           <YAxis tickFormatter={reais} tickLine={false} axisLine={false} width={32} />
+          <ChartTooltip cursor={false} content={<ChartTooltipContent formatter={moneyTooltip(SPENT_CHART)} />} />
           {LEGEND.map(([kind]) => (
             <Bar
               key={kind}
@@ -317,6 +364,7 @@ function SavingsCard({ month, series, current }: { month: string; series: Trend[
           <CartesianGrid vertical={false} />
           <XAxis dataKey="label" tickLine={false} axisLine={false} />
           <YAxis tickFormatter={reais} tickLine={false} axisLine={false} width={32} />
+          <ChartTooltip cursor={false} content={<ChartTooltipContent formatter={moneyTooltip(SAVINGS_CHART)} />} />
           <Bar dataKey="saved" radius={3}>
             {data.map((point) => (
               <Cell key={point.label} fill={savingsColor(point.saved, point.goal)} />
