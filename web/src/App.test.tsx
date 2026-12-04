@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest"
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -84,7 +84,24 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 }
 
+// O jsdom não tem matchMedia: a tela começa estreita (<1024px) e `setWide` troca a largura.
+let wide = false
+const mediaListeners = new Set<() => void>()
+function setWide(value: boolean) {
+  wide = value
+  act(() => mediaListeners.forEach((listener) => listener()))
+}
+
 beforeEach(() => {
+  wide = false
+  mediaListeners.clear()
+  window.matchMedia = ((query: string) => ({
+    get matches() {
+      return wide && query === "(min-width: 1024px)"
+    },
+    addEventListener: (_: string, listener: () => void) => mediaListeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => mediaListeners.delete(listener),
+  })) as unknown as typeof window.matchMedia
   vi.useFakeTimers({ toFake: ["Date"] })
   vi.setSystemTime(new Date(2026, 11, 3, 10, 0))
   window.history.replaceState(null, "", "/?m=2026-12")
@@ -1645,6 +1662,286 @@ describe("Análise", () => {
     const rows = within(compare).getAllByRole("listitem")
     expect(rows[0]).toHaveTextContent("R$ 1.000,00 → R$ 3.000,00")
     expect(rows[1]).toHaveTextContent("R$ 0,00 → R$ 1.000,00")
+  })
+})
+
+describe("Tela unificada", () => {
+  it("mostra Balanço e Gastos lado a lado na aba Mês em tela larga", async () => {
+    setWide(true)
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const nav = screen.getByRole("navigation", { name: "Navegação" })
+    expect(within(nav).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Mês", "Análise"])
+    expect(within(nav).getByRole("tab", { name: "Mês" })).toHaveAttribute("aria-selected", "true")
+    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    expect(within(panel).getByRole("table")).toHaveTextContent("Academia")
+    expect(screen.getByRole("main")).toHaveClass("max-w-7xl")
+    const hero = screen.getAllByText("R$ 549,10")[0]
+    expect(hero).toHaveClass("sm:text-6xl")
+    expect(hero).not.toHaveClass("sm:text-[76px]")
+  })
+
+  it("mostra os gastos na aba Mês mesmo sem as categorias", async () => {
+    setWide(true)
+    renderApp({
+      "GET /api/categories": () => {
+        throw new Error("offline")
+      },
+      "GET /api/months/2026-12": withExpenses,
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    expect(within(panel).getByRole("table")).toHaveTextContent("Academia")
+  })
+
+  it("mostra os gastos com ❔ quando as categorias respondem erro", async () => {
+    setWide(true)
+    renderApp({ "GET /api/categories": () => [500] as Reply, "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    expect(within(panel).getByRole("table")).toHaveTextContent("❔")
+  })
+
+  it("esconde o cabeçalho Gasto no mês na tela unificada", async () => {
+    setWide(true)
+    renderApp({ "GET /api/months/2026-12": withPlanned })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    expect(screen.getAllByRole("img", { name: "Régua do limite" })).toHaveLength(1)
+    expect(screen.queryByText("+ R$ 5.000,00 planejado (fora do limite)")).not.toBeInTheDocument()
+  })
+
+  it("vai para Mês quando a tela alarga estando em Gastos, e volta para Balanço quando estreita", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+    const nav = () => screen.getByRole("navigation", { name: "Navegação" })
+    await user.click(within(nav()).getByRole("tab", { name: "Gastos" }))
+    expect(screen.getByRole("main")).toHaveClass("max-w-5xl")
+
+    setWide(true)
+    expect(within(nav()).getByRole("tab", { name: "Mês" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText(/Ainda dá pra gastar/)).toBeInTheDocument()
+
+    setWide(false)
+    expect(within(nav()).getByRole("tab", { name: "Balanço" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText(/Ainda dá pra gastar/)).toBeInTheDocument()
+    expect(screen.getAllByText("R$ 549,10")[0]).toHaveClass("sm:text-[76px]")
+  })
+})
+
+describe("Filtros e ordenação", () => {
+  const filterCategories: Schemas["Category"][] = [
+    { id: 6, emoji: "🛒", name: "Mercado" },
+    { id: 17, emoji: "❔", name: "Outros" },
+    { id: 7, emoji: "🏋️", name: "Academia" },
+    { id: 3, emoji: "🎬", name: "Lazer" },
+    { id: 9, emoji: "🎁", name: "Presentes" },
+    { id: 5, emoji: "✈️", name: "Viagens" },
+  ]
+  const recurring = (id: number, name: string, amount_cents: number, category_id: number, more = {}) =>
+    expense({ id, kind: "recurring", name, amount_cents, category_id, start_month: "2026-01", ...more })
+  const mixed: Schemas["MonthView"] = {
+    ...december,
+    summary: { ...december.summary, planned_cents: 250_000 },
+    expenses: [
+      recurring(50, "Spotify", 2_190, 3),
+      recurring(51, "iCloud", 1_490, 99),
+      recurring(52, "Café", 3_000, 17),
+      recurring(53, "Netflix", 5_590, 3, { payment: "debit" }),
+      recurring(54, "Academia", 12_990, 7, { payment: "debit" }),
+      recurring(55, "Viagem", 200_000, 9, { planned: true }),
+      recurring(56, "Curso", 50_000, 7, { planned: true, payment: "debit" }),
+      expense({ id: 57, kind: "one_off", name: "Presente mãe", amount_cents: 15_000, category_id: 9, payment: "debit", month: "2026-12", date: "2026-12-02" }),
+      expense({ id: 58, kind: "estimate", name: "Mercado", amount_cents: 40_000, category_id: 6, start_month: "2026-12" }),
+    ],
+  }
+  const open = async (routes: Record<string, Route> = {}) => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/categories": filterCategories, "GET /api/months/2026-12": mixed, ...routes })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
+    return user
+  }
+  const panel = (tab: RegExp) => screen.getByRole("tabpanel", { name: tab })
+  /** Nomes na ordem da tabela do desktop. */
+  const names = (tab = /Recorrente/) =>
+    within(within(panel(tab)).getByRole("table"))
+      .getAllByRole("button", { name: /^Editar / })
+      .map((button) => button.getAttribute("aria-label")?.replace("Editar ", ""))
+  const pick = async (user: ReturnType<typeof userEvent.setup>, label: string, option: string) => {
+    Element.prototype.hasPointerCapture ??= () => false
+    Element.prototype.scrollIntoView ??= () => {}
+    await user.click(screen.getByRole("combobox", { name: label }))
+    await user.click(await screen.findByRole("option", { name: option }))
+  }
+
+  it("ordena por categoria por padrão, depois por maior valor", async () => {
+    await open()
+
+    expect(names()).toEqual(["Academia", "Netflix", "Spotify", "Café", "iCloud", "Curso", "Viagem"])
+    expect(screen.getByRole("combobox", { name: "Ordenar por" })).toHaveTextContent("Categoria")
+  })
+
+  it("gasto sem categoria vai para o fim na ordenação por categoria, mesmo sendo o maior", async () => {
+    await open({
+      "GET /api/months/2026-12": { ...mixed, expenses: [...mixed.expenses, recurring(60, "Seguro", 99_000, 99)] },
+    })
+
+    expect(names()).toEqual(["Academia", "Netflix", "Spotify", "Café", "Seguro", "iCloud", "Curso", "Viagem"])
+  })
+
+  it("destaca os filtros ativos e o total filtrado", async () => {
+    const user = await open()
+    const search = screen.getByRole("textbox", { name: "Buscar gasto" })
+    const category = screen.getByRole("combobox", { name: "Filtrar por categoria" })
+    const payment = screen.getByRole("combobox", { name: "Filtrar por pagamento" })
+    const footerLabel = () => within(panel(/Recorrente/)).getByRole("table").querySelector("tfoot td:nth-child(2)")
+    const footerAmount = () => within(panel(/Recorrente/)).getByRole("table").querySelector("tfoot td:nth-child(3)")
+    const mobileAmount = () =>
+      within(panel(/Recorrente/)).getByText(/^(Recorrente no mês|Total filtrado)$/, { selector: "span" }).nextSibling
+        ?.lastChild
+    expect(search).not.toHaveClass("border-primary")
+    expect(category).not.toHaveClass("border-primary")
+    expect(category).toHaveTextContent("Categoria")
+    expect(payment).not.toHaveClass("border-primary")
+    expect(footerLabel()).toHaveTextContent("Total recorrente")
+    expect(footerLabel()).not.toHaveClass("text-primary")
+    expect(footerAmount()).not.toHaveClass("text-primary")
+    expect(mobileAmount()).not.toHaveClass("text-primary")
+
+    await user.type(search, "a")
+    await pick(user, "Filtrar por categoria", "🏋️ Academia")
+    await pick(user, "Filtrar por pagamento", "Débito")
+
+    expect(search).toHaveClass("border-primary")
+    expect(category).toHaveClass("border-primary")
+    expect(category).toHaveTextContent("🏋️ Academia")
+    expect(category).not.toHaveTextContent("Todas as categorias")
+    expect(payment).toHaveClass("border-primary")
+    expect(footerLabel()).toHaveTextContent("Total filtrado")
+    expect(footerLabel()).toHaveClass("text-primary")
+    expect(footerAmount()).toHaveClass("text-primary")
+    expect(mobileAmount()).toHaveClass("text-primary")
+  })
+
+  it("ordena por valor e por nome ao trocar o Ordenar por, dentro de cada grupo", async () => {
+    const user = await open()
+
+    await pick(user, "Ordenar por", "Valor (maior primeiro)")
+    expect(names()).toEqual(["Academia", "Netflix", "Café", "Spotify", "iCloud", "Viagem", "Curso"])
+    expect(screen.queryByRole("button", { name: "Limpar filtros" })).not.toBeInTheDocument()
+
+    await pick(user, "Ordenar por", "Nome (A–Z)")
+    expect(names()).toEqual(["Academia", "Café", "iCloud", "Netflix", "Spotify", "Curso", "Viagem"])
+  })
+
+  it("filtra por categoria listando só as categorias do mês", async () => {
+    const user = await open()
+
+    await user.click(screen.getByRole("combobox", { name: "Filtrar por categoria" }))
+    const options = (await screen.findAllByRole("option")).map((option) => option.textContent)
+    expect(options).toEqual(["Todas as categorias", "🏋️ Academia", "🎬 Lazer", "🛒 Mercado", "❔ Outros", "🎁 Presentes"])
+    await user.click(screen.getByRole("option", { name: "🎬 Lazer" }))
+
+    expect(names()).toEqual(["Netflix", "Spotify"])
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+    expect(within(panel(/Pontual/)).getByText("Nenhum gasto com esses filtros")).toBeInTheDocument()
+  })
+
+  it("filtra por pagamento crédito e débito", async () => {
+    const user = await open()
+
+    await pick(user, "Filtrar por pagamento", "Crédito")
+    expect(names()).toEqual(["Spotify", "Café", "iCloud", "Viagem"])
+    await pick(user, "Filtrar por pagamento", "Débito")
+    expect(names()).toEqual(["Academia", "Netflix", "Curso"])
+  })
+
+  it("busca por nome sem diferenciar maiúsculas e acentos, junto com os outros filtros", async () => {
+    const user = await open()
+
+    await user.type(screen.getByRole("textbox", { name: "Buscar gasto" }), "CAFE")
+    expect(names()).toEqual(["Café"])
+
+    await user.clear(screen.getByRole("textbox", { name: "Buscar gasto" }))
+    await user.type(screen.getByRole("textbox", { name: "Buscar gasto" }), "c")
+    await pick(user, "Filtrar por pagamento", "Débito")
+    expect(names()).toEqual(["Academia", "Curso"])
+  })
+
+  it("mostra Total filtrado com a soma dos filtrados e mantém a régua", async () => {
+    const user = await open()
+    const ruler = screen.getByRole("img", { name: "Régua do limite" }).innerHTML
+
+    await pick(user, "Filtrar por categoria", "🏋️ Academia")
+
+    const footer = within(panel(/Recorrente/)).getByText("Total filtrado", { selector: "td" }).closest("tr") as HTMLElement
+    expect(footer).toHaveTextContent("R$ 629,90")
+    const table = within(panel(/Recorrente/)).getByRole("table")
+    expect(within(table).getByText("No limite").nextSibling).toHaveTextContent("R$ 129,90")
+    expect(within(table).getByText("Planejado").nextSibling).toHaveTextContent("R$ 500,00")
+    expect(screen.queryByText("Total recorrente")).not.toBeInTheDocument()
+    expect(screen.getByRole("img", { name: "Régua do limite" }).innerHTML).toBe(ruler)
+    expect(screen.getByText("R$ 2.450,90")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Limpar filtros" })).toBeInTheDocument()
+  })
+
+  it("mostra Nenhum gasto com esses filtros e limpa ao clicar em Limpar filtros", async () => {
+    const user = await open()
+    await user.click(screen.getByRole("tab", { name: /Estimativas/ }))
+
+    await user.type(screen.getByRole("textbox", { name: "Buscar gasto" }), "uber")
+
+    const empty = panel(/Estimativas/)
+    expect(within(empty).getByText("Nenhum gasto com esses filtros")).toBeInTheDocument()
+    expect(within(empty).queryByText("Nenhuma estimativa neste mês")).not.toBeInTheDocument()
+    expect(within(empty).queryByRole("button", { name: "+ Nova estimativa" })).not.toBeInTheDocument()
+    await user.click(within(empty).getByRole("button", { name: "Limpar filtros" }))
+
+    expect(screen.getByRole("textbox", { name: "Buscar gasto" })).toHaveValue("")
+    expect(names(/Estimativas/)).toEqual(["Mercado"])
+    expect(screen.queryByRole("button", { name: "Limpar filtros" })).not.toBeInTheDocument()
+  })
+
+  it("aba sem gasto nenhum continua com o vazio de hoje, mesmo com filtro", async () => {
+    const user = await open({ "GET /api/months/2026-12": { ...mixed, expenses: mixed.expenses.filter((e) => e.kind !== "installment") } })
+    await pick(user, "Filtrar por pagamento", "Crédito")
+    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
+
+    expect(within(panel(/Parcelamento/)).getByText("Nenhum parcelamento neste mês")).toBeInTheDocument()
+  })
+
+  it("mantém os filtros ao trocar de aba de tipo e de mês", async () => {
+    const user = await open({ "GET /api/months/2027-01": { ...mixed, month: "2027-01" } })
+    await pick(user, "Filtrar por pagamento", "Débito")
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+    expect(names(/Pontual/)).toEqual(["Presente mãe"])
+
+    await user.click(screen.getByRole("button", { name: "Próximo mês" }))
+    expect(await screen.findByText("Janeiro/27")).toBeInTheDocument()
+    await user.click(screen.getByRole("tab", { name: /Recorrente/ }))
+
+    expect(screen.getByRole("combobox", { name: "Filtrar por pagamento" })).toHaveTextContent("Débito")
+    expect(names()).toEqual(["Academia", "Netflix", "Curso"])
+  })
+
+  it("mostra os controles de filtro no celular e o total filtrado na lista", async () => {
+    const user = await open()
+    expect(within(panel(/Recorrente/)).getByText("Recorrente no mês")).toBeInTheDocument()
+
+    await pick(user, "Filtrar por pagamento", "Crédito")
+
+    const recorrente = panel(/Recorrente/)
+    const total = within(recorrente).getByText("Total filtrado", { selector: "span" })
+    expect(total.nextSibling).toHaveTextContent("R$ 2.066,80")
+    expect(within(recorrente).queryByRole("button", { name: /^Netflix/ })).not.toBeInTheDocument()
+    expect(within(recorrente).getByRole("button", { name: /^Spotify/ })).toBeInTheDocument()
+    await user.click(within(recorrente).getByRole("button", { name: "Limpar" }))
+    expect(within(panel(/Recorrente/)).getByText("Recorrente no mês")).toBeInTheDocument()
   })
 })
 

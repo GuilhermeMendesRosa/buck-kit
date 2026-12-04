@@ -3,6 +3,8 @@ import { useState } from "react"
 import type { Api, Schemas } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   Table,
   TableBody,
@@ -93,17 +95,68 @@ const KINDS: [ExpenseKind, KindView][] = [
 
 const PAYMENT: Record<Schemas["Payment"], string> = { credit: "Crédito", debit: "Débito" }
 
+type Sort = "category" | "amount" | "name"
+type Filters = { category: string; payment: "all" | Schemas["Payment"]; query: string }
+
+const NO_FILTERS: Filters = { category: "all", payment: "all", query: "" }
+const SORTS: Record<Sort, string> = { category: "Categoria", amount: "Valor (maior primeiro)", name: "Nome (A–Z)" }
+
+/** Sem acento e em minúsculas, para a busca por nome. */
+function fold(text: string): string {
+  return text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
+}
+
+/** Nome da categoria A–Z; gasto de categoria desconhecida vai para o fim. */
+function byCategoryName(a: string | undefined, b: string | undefined): number {
+  if (a === b) return 0
+  if (a === undefined) return 1
+  if (b === undefined) return -1
+  return a.localeCompare(b, "pt-BR")
+}
+
+/** Os gastos que passam nos filtros, na ordem escolhida (por categoria, empata pelo maior valor). */
+function filterAndSort(items: Expense[], filters: Filters, sort: Sort, categories: Schemas["Category"][]): Expense[] {
+  const query = fold(filters.query)
+  const categoryName = (item: Expense) => categories.find((category) => category.id === item.category_id)?.name
+  const byAmount = (a: Expense, b: Expense) => monthCents(b) - monthCents(a)
+  const compare = {
+    category: (a: Expense, b: Expense) => byCategoryName(categoryName(a), categoryName(b)) || byAmount(a, b),
+    amount: byAmount,
+    name: (a: Expense, b: Expense) => a.name.localeCompare(b.name, "pt-BR"),
+  }[sort]
+  return items
+    .filter(
+      (item) =>
+        (filters.category === "all" || String(item.category_id) === filters.category) &&
+        (filters.payment === "all" || item.payment === filters.payment) &&
+        fold(item.name).includes(query),
+    )
+    .sort(compare)
+}
+
 type ExpensesProps = {
   api: Api
   month: string
   view: Schemas["MonthView"]
   categories: Schemas["Category"][]
+  /** Ao lado do Balanço, que já mostra a régua e os totais: sem o cabeçalho "Gasto no mês". */
+  unified?: boolean
 }
 
-export function Expenses({ api, month, view, categories }: ExpensesProps) {
+export function Expenses({ api, month, view, categories, unified }: ExpensesProps) {
   const [tab, setTab] = useState<ExpenseKind>("recurring")
   const [entry, setEntry] = useState<EntryTarget | null>(null)
-  const totals = kindTotals(view.expenses)
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [sort, setSort] = useState<Sort>("category")
+  const filtered = filters.category !== "all" || filters.payment !== "all" || filters.query !== ""
+  const clear = () => setFilters(NO_FILTERS)
+  const shown = filterAndSort(view.expenses, filters, sort, categories)
+  const monthCategories = categories
+    .filter(
+      (category) =>
+        String(category.id) === filters.category || view.expenses.some((expense) => expense.category_id === category.id),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
   const rulerTotals = kindTotals(view.expenses.filter((expense) => !expense.planned))
   const { spent_cents, limit_cents, planned_cents } = view.summary
   const emoji = (id: number) => categories.find((category) => category.id === id)?.emoji || "❔"
@@ -113,23 +166,25 @@ export function Expenses({ api, month, view, categories }: ExpensesProps) {
 
   return (
     <div className="flex flex-col gap-4 sm:gap-6">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <div className="hidden text-sm text-muted-foreground sm:block">Gasto no mês</div>
-          <div className="font-display text-2xl font-bold tabular-nums sm:text-4xl">
-            {formatMoney(spent_cents)}{" "}
-            <span className="text-sm font-medium text-muted-foreground sm:text-lg">
-              de {formatMoney(limit_cents)}
-            </span>
-          </div>
-          {planned_cents !== 0 && (
-            <div className="text-xs text-muted-foreground sm:text-sm">
-              + {formatMoney(planned_cents)} planejado (fora do limite)
+      {!unified && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <div className="hidden text-sm text-muted-foreground sm:block">Gasto no mês</div>
+            <div className="font-display text-2xl font-bold tabular-nums sm:text-4xl">
+              {formatMoney(spent_cents)}{" "}
+              <span className="text-sm font-medium text-muted-foreground sm:text-lg">
+                de {formatMoney(limit_cents)}
+              </span>
             </div>
-          )}
+            {planned_cents !== 0 && (
+              <div className="text-xs text-muted-foreground sm:text-sm">
+                + {formatMoney(planned_cents)} planejado (fora do limite)
+              </div>
+            )}
+          </div>
+          <LimitRuler totals={rulerTotals} limitCents={limit_cents} className="h-2.5 sm:h-3 sm:w-[380px]" />
         </div>
-        <LimitRuler totals={rulerTotals} limitCents={limit_cents} className="h-2.5 sm:h-3 sm:w-[380px]" />
-      </div>
+      )}
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as ExpenseKind)} className="gap-4 sm:gap-6">
         <div className="flex items-center justify-between">
@@ -152,13 +207,25 @@ export function Expenses({ api, month, view, categories }: ExpensesProps) {
           </Button>
         </div>
 
+        <FilterBar
+          filters={filters}
+          onFilters={setFilters}
+          sort={sort}
+          onSort={setSort}
+          categories={monthCategories}
+          filtered={filtered}
+          onClear={clear}
+        />
+
         {KINDS.map(([kind, kindView]) => (
           <TabsContent key={kind} value={kind}>
             <KindPanel
               kind={kind}
               view={kindView}
-              items={view.expenses.filter((expense) => expense.kind === kind)}
-              total={totals[kind]}
+              items={shown.filter((expense) => expense.kind === kind)}
+              hasAny={view.expenses.some((expense) => expense.kind === kind)}
+              filtered={filtered}
+              onClear={clear}
               emoji={emoji}
               onAdd={add}
               newLabel={newLabel}
@@ -186,18 +253,126 @@ export function Expenses({ api, month, view, categories }: ExpensesProps) {
   )
 }
 
+const ACTIVE_FILTER = "border-primary font-medium text-primary"
+
+/** Busca, categoria e pagamento filtram; "Ordenar" não conta como filtro. */
+function FilterBar({
+  filters,
+  onFilters,
+  sort,
+  onSort,
+  categories,
+  filtered,
+  onClear,
+}: {
+  filters: Filters
+  onFilters: (filters: Filters) => void
+  sort: Sort
+  onSort: (sort: Sort) => void
+  categories: Schemas["Category"][]
+  filtered: boolean
+  onClear: () => void
+}) {
+  const trigger = "h-9 w-full px-2 text-xs sm:px-3 sm:text-sm"
+  return (
+    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+      <Input
+        aria-label="Buscar gasto"
+        placeholder="Buscar gasto"
+        value={filters.query}
+        onChange={(event) => onFilters({ ...filters, query: event.target.value })}
+        className={cn("h-10 sm:h-9 sm:min-w-48 sm:flex-1", filters.query && "border-primary")}
+      />
+      <div className="grid grid-cols-3 gap-2 sm:flex">
+        <Select value={filters.category} onValueChange={(category) => onFilters({ ...filters, category })}>
+          <SelectTrigger
+            aria-label="Filtrar por categoria"
+            className={cn(trigger, "sm:w-48", filters.category !== "all" && ACTIVE_FILTER)}
+          >
+            <SelectValue>
+              {filters.category === "all" ? <ShortLabel short="Categoria" long="Todas as categorias" /> : undefined}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Todas as categorias</SelectItem>
+            {categories.map((category) => (
+              <SelectItem key={category.id} value={String(category.id)}>
+                {category.emoji} {category.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          value={filters.payment}
+          onValueChange={(payment) => onFilters({ ...filters, payment: payment as Filters["payment"] })}
+        >
+          <SelectTrigger
+            aria-label="Filtrar por pagamento"
+            className={cn(trigger, "sm:w-40", filters.payment !== "all" && ACTIVE_FILTER)}
+          >
+            <SelectValue>
+              {filters.payment === "all" ? <ShortLabel short="Pagamento" long="Crédito e débito" /> : undefined}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Crédito e débito</SelectItem>
+            <SelectItem value="credit">Crédito</SelectItem>
+            <SelectItem value="debit">Débito</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={sort} onValueChange={(value) => onSort(value as Sort)}>
+          <SelectTrigger aria-label="Ordenar por" className={cn(trigger, "sm:w-48")}>
+            <SelectValue>
+              <span className="sm:hidden">↕ {SORTS[sort]}</span>
+              <span className="hidden sm:inline">
+                <span className="text-muted-foreground">Ordenar:</span> {SORTS[sort]}
+              </span>
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {Object.entries(SORTS).map(([value, label]) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {filtered && (
+        <Button variant="link" className="hidden sm:inline-flex" onClick={onClear}>
+          Limpar filtros
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** Rótulo curto no celular, longo a partir do tablet. */
+function ShortLabel({ short, long }: { short: string; long: string }) {
+  return (
+    <>
+      <span className="sm:hidden">{short}</span>
+      <span className="hidden sm:inline">{long}</span>
+    </>
+  )
+}
+
 type KindPanelProps = {
   kind: ExpenseKind
   view: KindView
   items: Expense[]
-  total: number
+  /** A aba tem gastos no mês, antes dos filtros. */
+  hasAny: boolean
+  filtered: boolean
+  onClear: () => void
   emoji: (categoryId: number) => string
   newLabel: string
   onAdd: () => void
   onEdit: (item: Expense) => void
 }
 
-function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }: KindPanelProps) {
+function KindPanel({ kind, view, items, hasAny, filtered, onClear, emoji, newLabel, onAdd, onEdit }: KindPanelProps) {
+  if (items.length === 0 && hasAny) return <FilteredEmpty onClear={onClear} />
   if (items.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-input p-8 text-center">
@@ -216,10 +391,12 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
   )
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex justify-between text-sm sm:hidden">
-        <span className="text-muted-foreground">{view.short === "Parcelas" ? "Parcelas" : view.tab} no mês</span>
-        <span className="font-semibold tabular-nums">{formatMoney(total)}</span>
-      </div>
+      <MobileTotal
+        label={`${view.short === "Parcelas" ? "Parcelas" : view.tab} no mês`}
+        cents={sumCents(items)}
+        filtered={filtered}
+        onClear={onClear}
+      />
 
       {regular.length > 0 && (
         <MobileList
@@ -287,16 +464,69 @@ function KindPanel({ kind, view, items, total, emoji, newLabel, onAdd, onEdit }:
             </TableBody>
           )}
           <TableFooter className="bg-transparent">
-            <TableRow>
-              <TableCell />
-              <TableCell colSpan={3}>{view.footer}</TableCell>
-              <TableCell className="text-right tabular-nums">{formatMoney(sumCents(items))}</TableCell>
-              <TableCell />
-            </TableRow>
+            <FooterRow label={view.footer} cents={sumCents(items)} filtered={filtered} />
           </TableFooter>
         </Table>
       </Card>
     </div>
+  )
+}
+
+/** A aba tem gastos, mas nenhum passa nos filtros. */
+function FilteredEmpty({ onClear }: { onClear: () => void }) {
+  return (
+    <div className="rounded-lg border border-dashed border-input p-8 text-center">
+      <div className="font-display text-lg font-semibold">Nenhum gasto com esses filtros</div>
+      <Button variant="outline" className="mt-4" onClick={onClear}>
+        Limpar filtros
+      </Button>
+    </div>
+  )
+}
+
+/** Total da aba no celular; com filtro, soma só os filtrados e oferece limpar. */
+function MobileTotal({
+  label,
+  cents,
+  filtered,
+  onClear,
+}: {
+  label: string
+  cents: number
+  filtered: boolean
+  onClear: () => void
+}) {
+  return (
+    <div className="flex justify-between text-sm sm:hidden">
+      <span className={filtered ? "font-medium text-primary" : "text-muted-foreground"}>
+        {filtered ? "Total filtrado" : label}
+      </span>
+      <span className="flex items-center gap-2">
+        {filtered && (
+          <>
+            <button type="button" className="font-medium text-primary" onClick={onClear}>
+              Limpar
+            </button>
+            <span className="text-muted-foreground">·</span>
+          </>
+        )}
+        <span className={cn("font-semibold tabular-nums", filtered && "text-primary")}>{formatMoney(cents)}</span>
+      </span>
+    </div>
+  )
+}
+
+/** Rodapé da tabela: o total da aba, ou "Total filtrado" com filtro ativo. */
+function FooterRow({ label, cents, filtered }: { label: string; cents: number; filtered: boolean }) {
+  return (
+    <TableRow>
+      <TableCell />
+      <TableCell colSpan={3} className={cn(filtered && "text-primary")}>
+        {filtered ? "Total filtrado" : label}
+      </TableCell>
+      <TableCell className={cn("text-right tabular-nums", filtered && "text-primary")}>{formatMoney(cents)}</TableCell>
+      <TableCell />
+    </TableRow>
   )
 }
 

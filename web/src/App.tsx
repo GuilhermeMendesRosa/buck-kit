@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Toaster } from "@/components/ui/sonner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { currentMonth, monthLabel, shiftMonth } from "@/lib/utils"
+import { useMediaQuery } from "@/lib/use-media-query"
+import { cn, currentMonth, monthLabel, shiftMonth } from "@/lib/utils"
 
 export default function App({ api }: { api: Api }) {
   const [queryClient] = useState(
@@ -50,9 +51,24 @@ const TABS = [
   ["analysis", "Análise"],
 ] as const
 
+const WIDE_TABS = [
+  ["month", "Mês"],
+  ["analysis", "Análise"],
+] as const
+
+/** Na tela larga, Balanço e Gastos viram a aba Mês; na estreita, Mês volta a ser Balanço. */
+function fitTab(tab: string, wide: boolean): string {
+  if (wide) return tab === "balance" || tab === "expenses" ? "month" : tab
+  return tab === "month" ? "balance" : tab
+}
+
 function Screen({ api }: { api: Api }) {
   const [month, setMonth] = useState(monthFromUrl)
   const [tab, setTab] = useState("balance")
+  const wide = useMediaQuery("(min-width: 1024px)")
+  const fitted = fitTab(tab, wide)
+  if (fitted !== tab) setTab(fitted)
+  const tabs = wide ? WIDE_TABS : TABS
   const view = useQuery({
     queryKey: ["month", month],
     queryFn: async () => {
@@ -95,19 +111,25 @@ function Screen({ api }: { api: Api }) {
             ›
           </Button>
         </div>
-        <NavTabs className="hidden h-10 w-88 sm:flex" />
+        <NavTabs tabs={tabs} className="hidden h-10 w-88 sm:flex" />
       </header>
 
       <nav
         aria-label="Navegação"
         className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:hidden"
       >
-        <NavTabs className="h-12 w-full" />
+        <NavTabs tabs={tabs} className="h-12 w-full" />
       </nav>
 
-      <main className="mx-auto w-full max-w-5xl px-5 pt-2 pb-24 sm:px-8 sm:pt-8 sm:pb-8">
+      <main className={cn("mx-auto w-full px-5 pt-2 pb-24 sm:px-8 sm:pt-8 sm:pb-8", wide ? "max-w-7xl" : "max-w-5xl")}>
         {view.data ? (
           <>
+            {wide && (
+              <TabsContent value="month" className="grid items-start gap-8 lg:grid-cols-[400px_1fr]">
+                <Balance api={api} month={month} view={view.data} compact />
+                <Expenses api={api} month={month} view={view.data} categories={categories.data || []} unified />
+              </TabsContent>
+            )}
             <TabsContent value="balance">
               <Balance api={api} month={month} view={view.data} />
             </TabsContent>
@@ -126,10 +148,10 @@ function Screen({ api }: { api: Api }) {
   )
 }
 
-function NavTabs({ className }: { className: string }) {
+function NavTabs({ tabs, className }: { tabs: typeof TABS | typeof WIDE_TABS; className: string }) {
   return (
     <TabsList className={`border border-border bg-card ${className}`}>
-      {TABS.map(([value, label]) => (
+      {tabs.map(([value, label]) => (
         <HeaderTab key={value} value={value}>
           {label}
         </HeaderTab>

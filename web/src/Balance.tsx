@@ -36,7 +36,13 @@ import {
   sumCents,
 } from "@/lib/utils"
 
-type BalanceProps = { api: Api; month: string; view: Schemas["MonthView"] }
+type BalanceProps = {
+  api: Api
+  month: string
+  view: Schemas["MonthView"]
+  /** Uma coluna só, para ficar ao lado dos Gastos na tela larga. */
+  compact?: boolean
+}
 
 export const LEGEND = [
   ["recurring", "Recorrente"],
@@ -45,7 +51,15 @@ export const LEGEND = [
   ["estimate", "Estimativas"],
 ] as const
 
-export function Balance({ api, month, view }: BalanceProps) {
+/** Na coluna ao lado dos Gastos, tudo empilhado e o valor principal menor. */
+function balanceLayout(compact?: boolean) {
+  return compact
+    ? { top: "", hero: "sm:text-6xl", incomes: "" }
+    : { top: "sm:grid-cols-[1fr_340px]", hero: "sm:text-[76px]", incomes: "sm:grid-cols-2" }
+}
+
+export function Balance({ api, month, view, compact }: BalanceProps) {
+  const layout = balanceLayout(compact)
   const [entry, setEntry] = useState<EntryTarget | null>(null)
   const [editingGoal, setEditingGoal] = useState(false)
   const { summary, incomes } = view
@@ -62,7 +76,7 @@ export function Balance({ api, month, view }: BalanceProps) {
 
   return (
     <div className="flex flex-col gap-5 sm:gap-8">
-      <div className="grid items-end gap-5 sm:grid-cols-[1fr_340px] sm:gap-10">
+      <div className={cn("grid items-end gap-5 sm:gap-10", layout.top)}>
         <div>
           <div
             className={cn(
@@ -75,7 +89,8 @@ export function Balance({ api, month, view }: BalanceProps) {
             </div>
             <div
               className={cn(
-                "mt-1 font-display text-5xl leading-none font-bold tabular-nums sm:mt-2 sm:text-[76px]",
+                "mt-1 font-display text-5xl leading-none font-bold tabular-nums sm:mt-2",
+                layout.hero,
                 empty && "text-muted-foreground/50",
               )}
             >
@@ -122,7 +137,7 @@ export function Balance({ api, month, view }: BalanceProps) {
         )}
       </div>
 
-      <div className="grid gap-5 sm:grid-cols-2 sm:gap-6">
+      <div className={cn("grid gap-5 sm:gap-6", layout.incomes)}>
         <IncomeList
           title="Entradas fixas"
           dateColumn="Desde"
