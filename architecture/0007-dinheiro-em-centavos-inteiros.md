@@ -1,6 +1,6 @@
 # 0007. Dinheiro em centavos inteiros
 
-- **Status:** Proposto
+- **Status:** Aceito
 - **Data:** 2026-12-04
 - **Substitui:** —
 - **Substituído por:** —

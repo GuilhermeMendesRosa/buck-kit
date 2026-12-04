@@ -37,7 +37,35 @@ Toda decisão difícil de reverter ou que afete a estrutura do projeto vira um A
 
 ## Comandos
 
-Ainda não há código. Quando `api/` e `web/` existirem, os comandos de build, teste e gates entram aqui.
+Requisitos: Rust (rustup), Node 22 e npm. A API escuta em `127.0.0.1:3000`; o Vite faz proxy de `/api` para ela.
+
+- **Rodar local:** `cd api && cargo run` (cria `api/buck-kit.db`; outro caminho via `DATABASE_URL`) e, em outro terminal, `cd web && npm run dev`.
+- **API:** `cd api && cargo test` · um arquivo: `cargo test --test http` · lint: `cargo clippy --all-targets -- -D warnings`.
+- **Web:** `cd web && npm test -- --run` · um arquivo: `npx vitest run src/App.test.tsx` · tipos: `npx tsc -b --noEmit` · build: `npm run build`.
+- **Contrato (ADR 0005):** mudou a API, rode `cd api && cargo run --bin openapi > openapi.json` e `cd web && npm run gen:api`. O teste `openapi_json_is_up_to_date` falha se o `openapi.json` estiver velho.
+
+Armadilhas:
+
+- O `web/` usa TypeScript 5.9, não o 7 do template do Vite: o `openapi-typescript` depende da API JS do TypeScript 5.
+- O sqlx 0.9 só aceita SQL em string estática (`&'static str`); nada de `format!` em query.
+- Os testes do web não usam `globals` do Vitest: chame `cleanup()` no `afterEach`.
+
+### Gates (ADR 0008)
+
+Ferramentas fora do repo, em `~/code/tools/` (cada uma cria o próprio `.venv` na primeira execução; rode da raiz do projeto, as métricas vão para `.metrics/`):
+
+| Ferramenta | Commit fixado |
+| --- | --- |
+| `unclebob/crapper` | `fdd0c01387e4211c74b23c2cdd11c06d90883838` |
+| `unclebob/mutator` | `264dc965fa79b60942018143e7e323b517635a69` |
+| `unclebob/dryer` | `ad371d460854b937039410d2c3889a4da94a753a` |
+
+- CRAP: `~/code/tools/crapper/crapper --changed --threshold 12`
+- Mutação: `~/code/tools/mutator/mutator --changed`
+- Duplicação: `~/code/tools/dryer/dryer --changed`
+- Cobertura: `cd api && cargo llvm-cov --lcov --output-path ../.metrics/api.lcov` e `diff-cover .metrics/api.lcov --compare-branch=origin/main --fail-under=90`. `diff-cover` foi instalado com `pip install --user` (fica em `~/Library/Python/3.12/bin`). Sem commit, use `--compare-branch=HEAD --include-untracked`.
+- Mutação no `web/`: o worker do mutator usa symlinks, e o Vite resolve o caminho real e não acha os testes. Rode com `--test-command "cd web && npx vitest run --config <arquivo fora do repo>"`, num config que use `root: process.cwd()`, o alias `@` para `process.cwd()/src` e `resolve.preserveSymlinks: true`. Mutar um arquivo por vez: `--changed` também pega `api/tests/`.
+- crapper e mutator criam `target/` (e às vezes `node_modules/` vazio) na raiz do repo: apague depois de rodar.
 
 ## Mantendo este arquivo
 
