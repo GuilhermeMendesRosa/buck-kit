@@ -522,7 +522,8 @@
           "amount_cents",
           "kind",
           "payment",
-          "category_id"
+          "category_id",
+          "planned"
         ],
         "properties": {
           "amount_cents": {
@@ -573,6 +574,10 @@
           },
           "payment": {
             "$ref": "#/components/schemas/Payment"
+          },
+          "planned": {
+            "type": "boolean",
+            "description": "Gasto planejado: registrado, mas fora do limite do mês (ADR 0013)."
           },
           "start_month": {
             "type": [
@@ -669,6 +674,13 @@
           "payment": {
             "$ref": "#/components/schemas/Payment"
           },
+          "planned": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Gasto planejado, fora do limite (padrão `false`)."
+          },
           "start_month": {
             "type": [
               "string",
@@ -688,7 +700,7 @@
       },
       "ExpenseUpdate": {
         "type": "object",
-        "description": "Edição de gasto. Campos opcionais ausentes ficam como estão: `month` e `date` no pontual,\n`start_month` e `installments` no parcelamento.",
+        "description": "Edição de gasto. Campos opcionais ausentes ficam como estão: `month` e `date` no pontual,\n`start_month` e `installments` no parcelamento, e `planned` em qualquer tipo.",
         "required": [
           "name",
           "amount_cents",
@@ -729,6 +741,12 @@
           "payment": {
             "$ref": "#/components/schemas/Payment"
           },
+          "planned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "start_month": {
             "type": [
               "string",
@@ -756,7 +774,8 @@
           "id",
           "name",
           "amount_cents",
-          "kind"
+          "kind",
+          "released_cents"
         ],
         "properties": {
           "amount_cents": {
@@ -793,6 +812,11 @@
           },
           "name": {
             "type": "string"
+          },
+          "released_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Parte da entrada variável que vai pro limite (ADR 0013); 0 na fixa."
           },
           "start_month": {
             "type": [
@@ -840,6 +864,14 @@
           "name": {
             "type": "string"
           },
+          "released_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Só na variável: quanto dela vai pro limite (padrão 0)."
+          },
           "start_month": {
             "type": [
               "string",
@@ -857,7 +889,7 @@
       },
       "IncomeUpdate": {
         "type": "object",
-        "description": "Edição de entrada. Na variável, `month` e `date` ausentes ficam como estão.",
+        "description": "Edição de entrada. Na variável, `month`, `date` e `released_cents` ausentes ficam como estão.",
         "required": [
           "name",
           "amount_cents"
@@ -881,6 +913,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "released_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -912,12 +951,20 @@
         "type": "object",
         "required": [
           "income_cents",
+          "fixed_income_cents",
+          "released_cents",
           "savings_goal_cents",
           "limit_cents",
           "spent_cents",
+          "planned_cents",
           "remaining_cents"
         ],
         "properties": {
+          "fixed_income_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Σ entradas fixas do mês."
+          },
           "income_cents": {
             "type": "integer",
             "format": "int64",
@@ -926,7 +973,17 @@
           "limit_cents": {
             "type": "integer",
             "format": "int64",
-            "description": "Entradas − Meta de poupança."
+            "description": "Entradas fixas − Meta de poupança + Variáveis liberadas (ADR 0013)."
+          },
+          "planned_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Σ dos gastos planejados do mês (fora do limite)."
+          },
+          "released_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Σ do liberado pro limite das entradas variáveis do mês."
           },
           "remaining_cents": {
             "type": "integer",
@@ -940,7 +997,7 @@
           "spent_cents": {
             "type": "integer",
             "format": "int64",
-            "description": "Σ de todos os gastos do mês, estimativas inclusive."
+            "description": "Σ dos gastos não planejados do mês, estimativas inclusive."
           }
         }
       },

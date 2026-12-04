@@ -76,8 +76,9 @@ pub async fn insert_income<'c>(
     income: &Income,
 ) -> Result<Income, sqlx::Error> {
     sqlx::query_as(
-        "INSERT INTO incomes (name, amount_cents, kind, month, date, start_month, end_month)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO incomes (name, amount_cents, kind, month, date, start_month, end_month,
+         released_cents)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(&income.name)
     .bind(income.amount_cents)
@@ -86,6 +87,7 @@ pub async fn insert_income<'c>(
     .bind(&income.date)
     .bind(income.start_month.map(|m| m.to_string()))
     .bind(income.end_month.map(|m| m.to_string()))
+    .bind(income.released_cents)
     .fetch_one(conn)
     .await
 }
@@ -96,7 +98,7 @@ pub async fn update_income<'c>(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE incomes SET name = ?, amount_cents = ?, month = ?, date = ?, start_month = ?,
-         end_month = ? WHERE id = ?",
+         end_month = ?, released_cents = ? WHERE id = ?",
     )
     .bind(&income.name)
     .bind(income.amount_cents)
@@ -104,6 +106,7 @@ pub async fn update_income<'c>(
     .bind(&income.date)
     .bind(income.start_month.map(|m| m.to_string()))
     .bind(income.end_month.map(|m| m.to_string()))
+    .bind(income.released_cents)
     .bind(income.id)
     .execute(conn)
     .await?;
@@ -138,8 +141,8 @@ pub async fn insert_expense<'c>(
 ) -> Result<Expense, sqlx::Error> {
     sqlx::query_as(
         "INSERT INTO expenses (name, amount_cents, kind, payment, category_id, month, date,
-         start_month, end_month, installments)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+         start_month, end_month, installments, planned)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(&expense.name)
     .bind(expense.amount_cents)
@@ -151,6 +154,7 @@ pub async fn insert_expense<'c>(
     .bind(expense.start_month.map(|m| m.to_string()))
     .bind(expense.end_month.map(|m| m.to_string()))
     .bind(expense.installments)
+    .bind(expense.planned)
     .fetch_one(conn)
     .await
 }
@@ -161,7 +165,7 @@ pub async fn update_expense<'c>(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE expenses SET name = ?, amount_cents = ?, payment = ?, category_id = ?, month = ?,
-         date = ?, start_month = ?, end_month = ?, installments = ? WHERE id = ?",
+         date = ?, start_month = ?, end_month = ?, installments = ?, planned = ? WHERE id = ?",
     )
     .bind(&expense.name)
     .bind(expense.amount_cents)
@@ -172,6 +176,7 @@ pub async fn update_expense<'c>(
     .bind(expense.start_month.map(|m| m.to_string()))
     .bind(expense.end_month.map(|m| m.to_string()))
     .bind(expense.installments)
+    .bind(expense.planned)
     .bind(expense.id)
     .execute(conn)
     .await?;

@@ -241,6 +241,8 @@ pub struct IncomeInput {
     pub date: Option<String>,
     pub start_month: Option<String>,
     pub end_month: Option<String>,
+    /// Só na variável: quanto dela vai pro limite (padrão 0).
+    pub released_cents: Option<i64>,
 }
 
 fn income_from_input(input: IncomeInput) -> ApiResult<Income> {
@@ -254,11 +256,14 @@ fn income_from_input(input: IncomeInput) -> ApiResult<Income> {
         date: None,
         start_month: None,
         end_month: None,
+        released_cents: 0,
     };
     match input.kind {
         IncomeKind::Variable => {
             income.month = Some(required_month(input.month)?);
             income.date = Some(valid_date(input.date)?);
+            income.released_cents =
+                valid_released(input.released_cents.unwrap_or(0), input.amount_cents)?;
         }
         IncomeKind::Fixed => {
             let (start, end) = series_range(input.start_month, input.end_month)?;
@@ -283,13 +288,25 @@ async fn create_income(
     Ok((StatusCode::CREATED, Json(income)))
 }
 
-/// Edição de entrada. Na variável, `month` e `date` ausentes ficam como estão.
+/// Edição de entrada. Na variável, `month`, `date` e `released_cents` ausentes ficam como estão.
 #[derive(Deserialize, ToSchema)]
 pub struct IncomeUpdate {
     pub name: String,
     pub amount_cents: i64,
     pub month: Option<String>,
     pub date: Option<String>,
+    pub released_cents: Option<i64>,
+}
+
+/// Liberado pro limite de zero até o valor da entrada, inclusive (ADR 0013).
+fn valid_released(released_cents: i64, amount_cents: i64) -> ApiResult<i64> {
+    if (0..=amount_cents).contains(&released_cents) {
+        Ok(released_cents)
+    } else {
+        Err(ApiError::Validation(
+            "O valor liberado deve estar entre 0 e o valor da entrada.",
+        ))
+    }
 }
 
 /// Edita a entrada. Fixa: vale de `month` em diante; variável: edita direto.
@@ -326,6 +343,8 @@ async fn update_income(
         _ => {
             replace_month(&mut new.month, input.month)?;
             replace_date(&mut new.date, input.date)?;
+            let released = input.released_cents.unwrap_or(old.released_cents);
+            new.released_cents = valid_released(released, new.amount_cents)?;
             db::update_income(&pool, &new).await?;
             Ok(Json(new))
         }
@@ -410,6 +429,8 @@ pub struct ExpenseInput {
     pub start_month: Option<String>,
     pub end_month: Option<String>,
     pub installments: Option<i64>,
+    /// Gasto planejado, fora do limite (padrão `false`).
+    pub planned: Option<bool>,
 }
 
 async fn expense_from_input(pool: &SqlitePool, input: ExpenseInput) -> ApiResult<Expense> {
@@ -426,6 +447,7 @@ async fn expense_from_input(pool: &SqlitePool, input: ExpenseInput) -> ApiResult
         start_month: None,
         end_month: None,
         installments: None,
+        planned: input.planned.unwrap_or(false),
     };
     match input.kind {
         ExpenseKind::OneOff => {
@@ -462,7 +484,7 @@ async fn create_expense(
 }
 
 /// Edição de gasto. Campos opcionais ausentes ficam como estão: `month` e `date` no pontual,
-/// `start_month` e `installments` no parcelamento.
+/// `start_month` e `installments` no parcelamento, e `planned` em qualquer tipo.
 #[derive(Deserialize, ToSchema)]
 pub struct ExpenseUpdate {
     pub name: String,
@@ -473,6 +495,7 @@ pub struct ExpenseUpdate {
     pub date: Option<String>,
     pub start_month: Option<String>,
     pub installments: Option<i64>,
+    pub planned: Option<bool>,
 }
 
 /// Edita o gasto. Recorrente e estimativa: vale de `month` em diante; parcelamento: a compra
@@ -503,6 +526,7 @@ async fn update_expense(
         amount_cents: input.amount_cents,
         payment: input.payment,
         category_id: input.category_id,
+        planned: input.planned.unwrap_or(old.planned),
         ..old.clone()
     };
     ensure_prepayments_still_fit(&pool, &old, &input).await?;

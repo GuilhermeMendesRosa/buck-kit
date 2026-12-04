@@ -130,8 +130,9 @@ async fn month_view_expands_series_and_summary() {
     );
     assert_eq!(
         december["summary"],
-        json!({"income_cents": 1_500_000, "savings_goal_cents": 300_000,
-               "limit_cents": 1_200_000, "spent_cents": 65_750, "remaining_cents": 1_134_250})
+        json!({"income_cents": 1_500_000, "fixed_income_cents": 1_000_000, "released_cents": 0,
+               "savings_goal_cents": 300_000, "limit_cents": 700_000, "spent_cents": 65_750,
+               "planned_cents": 0, "remaining_cents": 634_250})
     );
 
     let february = month(&app, "2027-02").await;
@@ -154,6 +155,145 @@ async fn month_view_expands_series_and_summary() {
     let november = month(&app, "2026-11").await;
     assert!(names(&november, "incomes").is_empty());
     assert!(names(&november, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn variable_income_released_goes_to_limit() {
+    let app = test_app().await;
+    create(&app, "/api/incomes", salary()).await;
+    send(
+        &app,
+        "PUT",
+        "/api/goals/2026-12",
+        Some(json!({"savings_goal_cents": 500_000})),
+    )
+    .await;
+    let id = create(
+        &app,
+        "/api/incomes",
+        json!({"name": "13º", "amount_cents": 1_000_000, "kind": "variable",
+               "month": "2026-12", "date": "2026-12-20", "released_cents": 200_000}),
+    )
+    .await;
+    let december = month(&app, "2026-12").await;
+    assert_eq!(december["incomes"][1]["released_cents"], 200_000);
+    assert_eq!(
+        december["summary"],
+        json!({"income_cents": 2_000_000, "fixed_income_cents": 1_000_000,
+               "released_cents": 200_000, "savings_goal_cents": 500_000, "limit_cents": 700_000,
+               "spent_cents": 0, "planned_cents": 0, "remaining_cents": 700_000})
+    );
+
+    let (status, edited) = send(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        Some(json!({"name": "13º", "amount_cents": 1_000_000, "released_cents": 300_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(month(&app, "2026-12").await["summary"]["limit_cents"], 800_000);
+
+    let (status, edited) = send(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        Some(json!({"name": "13º", "amount_cents": 900_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["released_cents"], 300_000);
+
+    let mut bonus = salary();
+    bonus["released_cents"] = json!(50_000);
+    create(&app, "/api/incomes", bonus).await;
+    let december = month(&app, "2026-12").await;
+    assert_eq!(december["incomes"][2]["released_cents"], 0);
+    assert_eq!(december["summary"]["limit_cents"], 1_800_000);
+}
+
+#[tokio::test]
+async fn migration_keeps_existing_variable_income_whole() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let mut before = sqlx::migrate!();
+    before.migrations = before.migrations[..2].to_vec().into();
+    before.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO incomes (name, amount_cents, kind, month, date)
+         VALUES ('PLR', 300000, 'variable', '2026-12', '2026-12-10')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::migrate!().run(&pool).await.unwrap();
+
+    let december = month(&api::app(pool), "2026-12").await;
+    assert_eq!(december["incomes"][0]["released_cents"], 300_000);
+    assert_eq!(december["summary"]["limit_cents"], 300_000);
+}
+
+#[tokio::test]
+async fn planned_expense_stays_out_of_spent() {
+    let app = test_app().await;
+    create(&app, "/api/incomes", salary()).await;
+    let mut iphone = expense(
+        "one_off",
+        "iPhone",
+        500_000,
+        json!({"month": "2026-12", "date": "2026-12-05"}),
+    );
+    iphone["planned"] = json!(true);
+    create(&app, "/api/expenses", iphone).await;
+    let rent = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "recurring",
+            "Aluguel",
+            100_000,
+            json!({"start_month": "2026-12"}),
+        ),
+    )
+    .await;
+
+    let december = month(&app, "2026-12").await;
+    assert_eq!(december["expenses"][0]["planned"], true);
+    assert_eq!(december["expenses"][1]["planned"], false);
+    assert_eq!(december["summary"]["spent_cents"], 100_000);
+    assert_eq!(december["summary"]["planned_cents"], 500_000);
+    assert_eq!(december["summary"]["remaining_cents"], 900_000);
+
+    let (status, edited) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{rent}?month=2027-02"),
+        Some(json!({"name": "Aluguel", "amount_cents": 100_000, "payment": "credit",
+                    "category_id": 17, "planned": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    let january = month(&app, "2027-01").await;
+    assert_eq!(january["expenses"][0]["planned"], false);
+    assert_eq!(january["summary"]["spent_cents"], 100_000);
+    let february = month(&app, "2027-02").await;
+    assert_eq!(february["expenses"][0]["planned"], true);
+    assert_eq!(february["summary"]["planned_cents"], 100_000);
+
+    let id = february["expenses"][0]["id"].as_i64().unwrap();
+    let (status, edited) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2027-02"),
+        Some(json!({"name": "Aluguel", "amount_cents": 110_000, "payment": "credit",
+                    "category_id": 17})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["planned"], true);
 }
 
 #[tokio::test]
@@ -547,6 +687,8 @@ async fn assert_422(app: &Router, method: &str, uri: &str, body: Option<Value>, 
     assert_eq!(error["message"], message);
 }
 
+const RELEASED_OUT_OF_RANGE: &str = "O valor liberado deve estar entre 0 e o valor da entrada.";
+
 #[tokio::test]
 async fn validation_returns_422() {
     let app = test_app().await;
@@ -572,6 +714,16 @@ async fn validation_returns_422() {
         (
             json!({"kind": "variable", "month": "2026-12", "date": "03/12/2026"}),
             "Data inválida: use AAAA-MM-DD.",
+        ),
+        (
+            json!({"kind": "variable", "month": "2026-12", "date": "2026-12-03",
+                   "released_cents": -1}),
+            RELEASED_OUT_OF_RANGE,
+        ),
+        (
+            json!({"kind": "variable", "month": "2026-12", "date": "2026-12-03",
+                   "released_cents": 1_000_001}),
+            RELEASED_OUT_OF_RANGE,
         ),
     ];
     for (patch, message) in cases {
@@ -607,6 +759,17 @@ async fn validation_returns_422() {
         "/api/months/dezembro",
         None,
         "Mês inválido: use AAAA-MM.",
+    )
+    .await;
+    let variable = income(json!({"kind": "variable", "month": "2026-12", "date": "2026-12-03",
+                                 "released_cents": 1_000_000}));
+    let id = create(&app, "/api/incomes", variable.unwrap()).await;
+    assert_422(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        Some(json!({"name": "PLR", "amount_cents": 999_999})),
+        RELEASED_OUT_OF_RANGE,
     )
     .await;
     assert_422(

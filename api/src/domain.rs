@@ -122,6 +122,8 @@ pub struct Income {
     pub start_month: Option<Month>,
     #[schema(value_type = Option<String>, example = "2027-06")]
     pub end_month: Option<Month>,
+    /// Parte da entrada variável que vai pro limite (ADR 0013); 0 na fixa.
+    pub released_cents: i64,
 }
 
 /// Gasto. Recorrente e estimativa são séries; parcelamento é `start_month` + `installments`;
@@ -143,6 +145,8 @@ pub struct Expense {
     #[schema(value_type = Option<String>, example = "2027-06")]
     pub end_month: Option<Month>,
     pub installments: Option<i64>,
+    /// Gasto planejado: registrado, mas fora do limite do mês (ADR 0013).
+    pub planned: bool,
 }
 
 /// Antecipação de `count` parcelas de uma compra no mês, com desconto (ADR 0012).
@@ -192,11 +196,17 @@ pub struct Goal {
 pub struct MonthSummary {
     /// Σ entradas fixas + Σ entradas variáveis do mês.
     pub income_cents: i64,
+    /// Σ entradas fixas do mês.
+    pub fixed_income_cents: i64,
+    /// Σ do liberado pro limite das entradas variáveis do mês.
+    pub released_cents: i64,
     pub savings_goal_cents: i64,
-    /// Entradas − Meta de poupança.
+    /// Entradas fixas − Meta de poupança + Variáveis liberadas (ADR 0013).
     pub limit_cents: i64,
-    /// Σ de todos os gastos do mês, estimativas inclusive.
+    /// Σ dos gastos não planejados do mês, estimativas inclusive.
     pub spent_cents: i64,
+    /// Σ dos gastos planejados do mês (fora do limite).
+    pub planned_cents: i64,
     /// Limite − Gasto.
     pub remaining_cents: i64,
 }
@@ -323,16 +333,29 @@ pub fn summarize(
     savings_goal_cents: i64,
 ) -> MonthSummary {
     let income_cents = incomes.iter().map(|income| income.amount_cents).sum();
-    let spent_cents = expenses
+    let fixed_income_cents = incomes
         .iter()
-        .map(|e| e.expense.amount_cents + e.prepayment.map_or(0, |p| p.amount_cents))
-        .sum();
-    let limit_cents = income_cents - savings_goal_cents;
+        .filter(|income| income.kind == IncomeKind::Fixed)
+        .map(|income| income.amount_cents)
+        .sum::<i64>();
+    let released_cents = incomes.iter().map(|income| income.released_cents).sum();
+    let month_cents = |planned: bool| {
+        expenses
+            .iter()
+            .filter(|e| e.expense.planned == planned)
+            .map(|e| e.expense.amount_cents + e.prepayment.map_or(0, |p| p.amount_cents))
+            .sum::<i64>()
+    };
+    let spent_cents = month_cents(false);
+    let limit_cents = fixed_income_cents - savings_goal_cents + released_cents;
     MonthSummary {
         income_cents,
+        fixed_income_cents,
+        released_cents,
         savings_goal_cents,
         limit_cents,
         spent_cents,
+        planned_cents: month_cents(true),
         remaining_cents: limit_cents - spent_cents,
     }
 }
@@ -460,6 +483,7 @@ mod tests {
             date: None,
             start_month: Some(m("2026-01")),
             end_month: None,
+            released_cents: 0,
         }
     }
 
@@ -477,6 +501,7 @@ mod tests {
                 start_month: None,
                 end_month: None,
                 installments: None,
+                planned: false,
             },
             installment: None,
             prepayment: None,
@@ -497,12 +522,30 @@ mod tests {
             summarize(&incomes, &expenses, 300_000),
             MonthSummary {
                 income_cents: 1_250_000,
+                fixed_income_cents: 1_250_000,
+                released_cents: 0,
                 savings_goal_cents: 300_000,
                 limit_cents: 950_000,
                 spent_cents: 198_470,
+                planned_cents: 0,
                 remaining_cents: 751_530,
             }
         );
+    }
+
+    #[test]
+    fn summary_counts_only_released_part_of_variable_income() {
+        let thirteenth = Income {
+            kind: IncomeKind::Variable,
+            released_cents: 200_000,
+            ..income(1_000_000)
+        };
+        let summary = summarize(&[income(1_000_000), thirteenth], &[], 500_000);
+        assert_eq!(summary.income_cents, 2_000_000);
+        assert_eq!(summary.fixed_income_cents, 1_000_000);
+        assert_eq!(summary.released_cents, 200_000);
+        assert_eq!(summary.limit_cents, 700_000);
+        assert_eq!(summary.remaining_cents, 700_000);
     }
 
     fn notebook() -> Expense {
@@ -602,6 +645,30 @@ mod tests {
         let prepayments = [prepayment("2027-02", 4, 4_000)];
         let expenses = [expense_for_month(&notebook(), &prepayments, m("2027-02")).unwrap()];
         assert_eq!(summarize(&[], &expenses, 0).spent_cents, 221_000);
+    }
+
+    #[test]
+    fn summary_leaves_planned_expenses_out_of_limit() {
+        let mut iphone = spent(ExpenseKind::OneOff, 500_000);
+        iphone.expense.planned = true;
+        let expenses = [iphone, spent(ExpenseKind::OneOff, 100_000)];
+        let summary = summarize(&[income(1_000_000)], &expenses, 300_000);
+        assert_eq!(summary.spent_cents, 100_000);
+        assert_eq!(summary.planned_cents, 500_000);
+        assert_eq!(summary.remaining_cents, 600_000);
+    }
+
+    #[test]
+    fn planned_prepayment_stays_out_of_limit() {
+        let planned = Expense {
+            planned: true,
+            ..notebook()
+        };
+        let prepayments = [prepayment("2027-02", 4, 4_000)];
+        let expenses = [expense_for_month(&planned, &prepayments, m("2027-02")).unwrap()];
+        let summary = summarize(&[], &expenses, 0);
+        assert_eq!(summary.spent_cents, 0);
+        assert_eq!(summary.planned_cents, 221_000);
     }
 
     #[test]
