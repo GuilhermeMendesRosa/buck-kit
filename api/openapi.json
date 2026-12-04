@@ -494,6 +494,59 @@
           }
         }
       }
+    },
+    "/api/trends": {
+      "get": {
+        "summary": "Os meses até `to`, do mais antigo ao mais novo, sem os meses vazios do começo.",
+        "operationId": "get_trends",
+        "parameters": [
+          {
+            "name": "to",
+            "in": "query",
+            "description": "AAAA-MM: o último mês da série.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "months",
+            "in": "query",
+            "description": "Quantos meses até `to`, de 1 a 120. Padrão: 12.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MonthTrend"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -516,6 +569,24 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "CategorySpend": {
+        "type": "object",
+        "description": "Quanto foi para uma categoria no mês, planejado e antecipação inclusos.",
+        "required": [
+          "category_id",
+          "cents"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cents": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -975,6 +1046,34 @@
           }
         }
       },
+      "KindTotals": {
+        "type": "object",
+        "description": "Gasto não planejado do mês por tipo.",
+        "required": [
+          "recurring",
+          "installment",
+          "one_off",
+          "estimate"
+        ],
+        "properties": {
+          "estimate": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "installment": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "one_off": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recurring": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "MonthSummary": {
         "type": "object",
         "required": [
@@ -1026,6 +1125,35 @@
             "type": "integer",
             "format": "int64",
             "description": "Σ dos gastos não planejados do mês, estimativas inclusive."
+          }
+        }
+      },
+      "MonthTrend": {
+        "type": "object",
+        "description": "Um mês da série da Análise.",
+        "required": [
+          "month",
+          "summary",
+          "kinds",
+          "categories"
+        ],
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CategorySpend"
+            },
+            "description": "Maior gasto primeiro, sem categorias zeradas."
+          },
+          "kinds": {
+            "$ref": "#/components/schemas/KindTotals"
+          },
+          "month": {
+            "type": "string",
+            "example": "2026-12"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/MonthSummary"
           }
         }
       },

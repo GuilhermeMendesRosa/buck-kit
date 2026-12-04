@@ -393,6 +393,82 @@ pub fn month_view(
     }
 }
 
+/// Quanto foi para uma categoria no mês, planejado e antecipação inclusos.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+pub struct CategorySpend {
+    pub category_id: i64,
+    pub cents: i64,
+}
+
+/// Gasto não planejado do mês por tipo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, ToSchema)]
+pub struct KindTotals {
+    pub recurring: i64,
+    pub installment: i64,
+    pub one_off: i64,
+    pub estimate: i64,
+}
+
+/// Um mês da série da Análise.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct MonthTrend {
+    #[schema(value_type = String, example = "2026-12")]
+    pub month: Month,
+    pub summary: MonthSummary,
+    pub kinds: KindTotals,
+    /// Maior gasto primeiro, sem categorias zeradas.
+    pub categories: Vec<CategorySpend>,
+}
+
+fn month_trend(view: MonthView) -> MonthTrend {
+    let mut kinds = KindTotals::default();
+    let mut by_category = std::collections::BTreeMap::<i64, i64>::new();
+    for e in &view.expenses {
+        let cents = e.expense.amount_cents + e.prepayment.map_or(0, |p| p.amount_cents);
+        *by_category.entry(e.expense.category_id).or_default() += cents;
+        if e.expense.planned {
+            continue;
+        }
+        let kind = match e.expense.kind {
+            ExpenseKind::Recurring => &mut kinds.recurring,
+            ExpenseKind::Installment => &mut kinds.installment,
+            ExpenseKind::OneOff => &mut kinds.one_off,
+            ExpenseKind::Estimate => &mut kinds.estimate,
+        };
+        *kind += cents;
+    }
+    let mut categories: Vec<CategorySpend> = by_category
+        .into_iter()
+        .filter(|&(_, cents)| cents != 0)
+        .map(|(category_id, cents)| CategorySpend { category_id, cents })
+        .collect();
+    categories.sort_by_key(|c| std::cmp::Reverse(c.cents));
+    MonthTrend {
+        month: view.month,
+        summary: view.summary,
+        kinds,
+        categories,
+    }
+}
+
+/// Os `months` meses até `to`, do mais antigo ao mais novo, sem os meses vazios (sem entrada
+/// nem gasto) do começo.
+pub fn trends(
+    to: Month,
+    months: i32,
+    incomes: &[Income],
+    expenses: &[Expense],
+    prepayments: &[Prepayment],
+    goals: &[Goal],
+) -> Vec<MonthTrend> {
+    (0..months)
+        .rev()
+        .map(|back| month_view(Month(to.0 - back), incomes, expenses, prepayments, goals))
+        .skip_while(|view| view.incomes.is_empty() && view.expenses.is_empty())
+        .map(month_trend)
+        .collect()
+}
+
 /// O que fazer com uma série editada ou removida a partir de `at` (vale daqui pra frente).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SeriesChange {
@@ -669,6 +745,114 @@ mod tests {
         let summary = summarize(&[], &expenses, 0);
         assert_eq!(summary.spent_cents, 0);
         assert_eq!(summary.planned_cents, 221_000);
+    }
+
+    fn one_off(id: i64, category_id: i64, month: &str, cents: i64) -> Expense {
+        Expense {
+            id,
+            category_id,
+            month: Some(m(month)),
+            ..spent(ExpenseKind::OneOff, cents).expense
+        }
+    }
+
+    #[test]
+    fn trends_cuts_empty_leading_months() {
+        let expenses = [one_off(1, 6, "2026-09", 10_000)];
+        let series = trends(m("2026-12"), 6, &[], &expenses, &[], &[]);
+        let months: Vec<String> = series.iter().map(|t| t.month.to_string()).collect();
+        assert_eq!(months, ["2026-09", "2026-10", "2026-11", "2026-12"]);
+    }
+
+    #[test]
+    fn trends_keeps_empty_month_in_the_middle() {
+        let expenses = [
+            one_off(1, 6, "2026-10", 10_000),
+            one_off(2, 6, "2026-12", 20_000),
+        ];
+        let series = trends(m("2026-12"), 3, &[], &expenses, &[], &[]);
+        assert_eq!(series.len(), 3);
+        assert_eq!(series[1].month, m("2026-11"));
+        assert_eq!(series[1].summary, summarize(&[], &[], 0));
+        assert!(series[1].categories.is_empty());
+        assert_eq!(series[2].summary.spent_cents, 20_000);
+    }
+
+    #[test]
+    fn trends_sums_planned_and_prepayment_into_category() {
+        let planned = Expense {
+            planned: true,
+            ..one_off(2, 6, "2027-02", 500_000)
+        };
+        let expenses = [notebook(), planned];
+        let prepayments = [prepayment("2027-02", 4, 4_000)];
+        let series = trends(m("2027-02"), 1, &[], &expenses, &prepayments, &[]);
+        let feb = &series[0];
+        assert_eq!(
+            feb.categories,
+            [
+                CategorySpend {
+                    category_id: 6,
+                    cents: 500_000
+                },
+                CategorySpend {
+                    category_id: 17,
+                    cents: 221_000
+                },
+            ]
+        );
+        assert_eq!(
+            feb.kinds,
+            KindTotals {
+                recurring: 0,
+                installment: 221_000,
+                one_off: 0,
+                estimate: 0
+            }
+        );
+        assert_eq!(feb.summary.planned_cents, 500_000);
+    }
+
+    #[test]
+    fn trends_splits_unplanned_spend_by_kind() {
+        let series_from = |id, kind, cents| Expense {
+            id,
+            start_month: Some(m("2026-12")),
+            ..spent(kind, cents).expense
+        };
+        let expenses = [
+            series_from(1, ExpenseKind::Recurring, 10_000),
+            series_from(2, ExpenseKind::Estimate, 3_000),
+            one_off(3, 6, "2026-12", 700),
+        ];
+        let series = trends(m("2026-12"), 1, &[], &expenses, &[], &[]);
+        assert_eq!(
+            series[0].kinds,
+            KindTotals {
+                recurring: 10_000,
+                installment: 0,
+                one_off: 700,
+                estimate: 3_000
+            }
+        );
+    }
+
+    #[test]
+    fn trends_orders_categories_by_amount() {
+        let expenses = [
+            one_off(1, 3, "2026-12", 1_000),
+            one_off(2, 9, "2026-12", 5_000),
+            one_off(3, 3, "2026-12", 7_000),
+            one_off(4, 4, "2026-12", 2_000),
+            one_off(5, 4, "2026-12", -2_000),
+        ];
+        let series = trends(m("2026-12"), 1, &[income(100_000)], &expenses, &[], &[]);
+        let order: Vec<(i64, i64)> = series[0]
+            .categories
+            .iter()
+            .map(|c| (c.category_id, c.cents))
+            .collect();
+        assert_eq!(order, [(3, 8_000), (9, 5_000)]);
     }
 
     #[test]

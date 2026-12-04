@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { type Api, apiKey, UNAUTHORIZED_EVENT } from "@/api/client"
+import { Analysis } from "@/Analysis"
 import { ApiKeyForm } from "@/ApiKeyForm"
 import { Balance } from "@/Balance"
 import { Expenses } from "@/Expenses"
@@ -46,6 +47,7 @@ function monthFromUrl(): string {
 const TABS = [
   ["balance", "Balanço"],
   ["expenses", "Gastos"],
+  ["analysis", "Análise"],
 ] as const
 
 function Screen({ api }: { api: Api }) {
@@ -93,7 +95,7 @@ function Screen({ api }: { api: Api }) {
             ›
           </Button>
         </div>
-        <NavTabs className="hidden h-10 w-60 sm:flex" />
+        <NavTabs className="hidden h-10 w-88 sm:flex" />
       </header>
 
       <nav
@@ -111,6 +113,9 @@ function Screen({ api }: { api: Api }) {
             </TabsContent>
             <TabsContent value="expenses">
               <Expenses api={api} month={month} view={view.data} categories={categories.data || []} />
+            </TabsContent>
+            <TabsContent value="analysis">
+              <Analysis api={api} month={month} categories={categories.data || []} />
             </TabsContent>
           </>
         ) : (

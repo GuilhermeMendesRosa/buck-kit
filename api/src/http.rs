@@ -12,8 +12,8 @@ use utoipa_axum::routes;
 
 use crate::db;
 use crate::domain::{
-    self, Category, Expense, ExpenseKind, Income, IncomeKind, Month, MonthView, Payment,
-    Prepayment, SeriesChange, prepayable, prepayments_fit, split_series_at,
+    self, Category, Expense, ExpenseKind, Income, IncomeKind, Month, MonthTrend, MonthView,
+    Payment, Prepayment, SeriesChange, prepayable, prepayments_fit, split_series_at,
 };
 
 #[derive(OpenApi)]
@@ -26,6 +26,7 @@ struct ApiDoc;
 pub fn router() -> OpenApiRouter<SqlitePool> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(get_month))
+        .routes(routes!(get_trends))
         .routes(routes!(list_categories))
         .routes(routes!(put_goal))
         .routes(routes!(create_income))
@@ -215,6 +216,48 @@ async fn get_month(
     let goals = db::list_goals(&pool).await?;
     Ok(Json(domain::month_view(
         month,
+        &incomes,
+        &expenses,
+        &prepayments,
+        &goals,
+    )))
+}
+
+/// Janela da série da Análise.
+#[derive(Deserialize, IntoParams)]
+pub struct TrendsQuery {
+    /// AAAA-MM: o último mês da série.
+    pub to: String,
+    /// Quantos meses até `to`, de 1 a 120. Padrão: 12.
+    pub months: Option<i64>,
+}
+
+/// Os meses até `to`, do mais antigo ao mais novo, sem os meses vazios do começo.
+#[utoipa::path(
+    get,
+    path = "/api/trends",
+    params(TrendsQuery),
+    responses(
+        (status = 200, body = Vec<MonthTrend>),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn get_trends(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<TrendsQuery>,
+) -> ApiResult<Json<Vec<MonthTrend>>> {
+    let to = parse_month(&query.to)?;
+    let months = query.months.unwrap_or(12);
+    if !(1..=120).contains(&months) {
+        return Err(ApiError::Validation("Informe de 1 a 120 meses."));
+    }
+    let incomes = db::list_incomes(&pool).await?;
+    let expenses = db::list_expenses(&pool).await?;
+    let prepayments = db::list_prepayments(&pool).await?;
+    let goals = db::list_goals(&pool).await?;
+    Ok(Json(domain::trends(
+        to,
+        months as i32,
         &incomes,
         &expenses,
         &prepayments,

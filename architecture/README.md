@@ -41,3 +41,4 @@ O objetivo é que qualquer pessoa — ou agente de IA — entenda **por que** o 
 | [0014](0014-autenticacao-por-api-key.md) | Autenticação por API key | Aceito | 2026-12-04 |
 | [0015](0015-deploy-e-backup.md) | Deploy e backup | Aceito | 2026-12-04 |
 | [0016](0016-formato-da-importacao-do-notion.md) | Formato da importação do Notion | Proposto | 2026-12-04 |
+| [0017](0017-graficos-com-shadcn-chart.md) | Gráficos com o chart do shadcn e a aba Análise | Proposto | 2026-12-04 |

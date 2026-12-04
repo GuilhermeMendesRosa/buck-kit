@@ -1157,6 +1157,71 @@ async fn lists_categories() {
     );
 }
 
+#[tokio::test]
+async fn trends_returns_window_ending_at_to() {
+    let app = test_app().await;
+    create(&app, "/api/incomes", salary()).await;
+    create(
+        &app,
+        "/api/expenses",
+        expense(
+            "one_off",
+            "Mercado",
+            23_040,
+            json!({"month": "2027-01", "date": "2027-01-05"}),
+        ),
+    )
+    .await;
+
+    let (status, series) = send(&app, "GET", "/api/trends?to=2027-02&months=12", None).await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    let months: Vec<&str> = series
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["month"].as_str().unwrap())
+        .collect();
+    assert_eq!(months, ["2026-12", "2027-01", "2027-02"]);
+    assert_eq!(series[1]["summary"]["spent_cents"], 23_040);
+    assert_eq!(series[1]["kinds"]["one_off"], 23_040);
+    assert_eq!(
+        series[1]["categories"],
+        json!([{"category_id": 17, "cents": 23_040}])
+    );
+
+    let (status, default_window) = send(&app, "GET", "/api/trends?to=2027-02", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(default_window, series);
+}
+
+#[tokio::test]
+async fn trends_rejects_invalid_month_and_window() {
+    let app = test_app().await;
+    assert_422(
+        &app,
+        "GET",
+        "/api/trends?to=2026-13",
+        None,
+        "Mês inválido: use AAAA-MM.",
+    )
+    .await;
+    for months in [0, 121] {
+        let uri = format!("/api/trends?to=2026-12&months={months}");
+        assert_422(&app, "GET", &uri, None, "Informe de 1 a 120 meses.").await;
+    }
+    let (status, _) = send(&app, "GET", "/api/trends?to=2026-12&months=120", None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn trends_requires_api_key() {
+    let (app, _) = bare_app().await;
+    assert_eq!(
+        status_with(&app, "/api/trends?to=2026-12", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 #[test]
 fn openapi_json_is_up_to_date() {
     let committed = std::fs::read_to_string("openapi.json").unwrap_or_default();

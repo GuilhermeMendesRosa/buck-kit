@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { reais, savingsColor } from "./Analysis"
 import App from "./App"
 import { createApi, type Schemas } from "./api/client"
 
@@ -46,7 +47,7 @@ const categories: Schemas["Category"][] = [
 
 type Call = { method: string; path: string; search: string; body: unknown; authorization: string | null }
 type Reply = [status: number, body?: unknown]
-type Route = unknown | ((body: unknown) => Reply)
+type Route = unknown | ((body: unknown, search: string) => Reply)
 
 /** Servidor falso: rotas "MÉTODO /caminho" → corpo (200) ou função que devolve [status, corpo]. */
 function fakeServer(routes: Record<string, Route>) {
@@ -61,7 +62,7 @@ function fakeServer(routes: Record<string, Route>) {
     })
     const route = routes[`${request.method} ${url.pathname}`] ?? routes[`GET ${url.pathname}`]
     const [status, json]: Reply =
-      typeof route === "function" ? (route as (b: unknown) => Reply)(body) : [200, route]
+      typeof route === "function" ? (route as (b: unknown, q: string) => Reply)(body, url.search) : [200, route]
     return new Response(json === undefined ? null : JSON.stringify(json), {
       status,
       headers: { "content-type": "application/json" },
@@ -1402,5 +1403,262 @@ describe("Cor do valor", () => {
 
     const row = screen.getByText("Brinde", { selector: "td" }).closest("tr") as HTMLElement
     expect(within(row).getByText("R$ 0,00")).not.toHaveClass("text-positive")
+  })
+})
+
+describe("Análise", () => {
+  const trend = (
+    month: string,
+    summary: Partial<Schemas["MonthSummary"]>,
+    categories: [number, number][],
+  ): Schemas["MonthTrend"] => ({
+    month,
+    summary: { ...emptyMonth(month).summary, ...summary },
+    kinds: { recurring: 0, installment: 0, one_off: 0, estimate: 0 },
+    categories: categories.map(([category_id, cents]) => ({ category_id, cents })),
+  })
+  const series = [
+    trend("2026-11", { income_cents: 820_000, spent_cents: 390_000, savings_goal_cents: 400_000 }, [[6, 350_000], [17, 40_000]]),
+    trend(
+      "2026-12",
+      { income_cents: 1_230_000, spent_cents: 300_000, planned_cents: 100_000, savings_goal_cents: 930_000 },
+      [[6, 300_000], [17, 100_000]],
+    ),
+  ]
+  const byMonth: Record<string, Schemas["MonthTrend"][]> = {
+    "2026-11": [series[0]],
+    "2026-08": [trend("2026-08", { spent_cents: 100_000 }, [[6, 100_000]])],
+  }
+  const trends = (_: unknown, search: string): Reply => {
+    const query = new URLSearchParams(search)
+    return [200, query.get("months") === "1" ? byMonth[query.get("to")!] ?? [] : series]
+  }
+  const openAnalysis = async (routes: Record<string, Route> = {}) => {
+    const user = userEvent.setup()
+    const server = renderApp({ "GET /api/months/2026-12": december, "GET /api/trends": trends, ...routes })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getAllByRole("tab", { name: "Análise" })[0])
+    return { user, server }
+  }
+  const card = async (title: string) =>
+    (await screen.findByRole("heading", { name: title })).closest("[data-slot=card]") as HTMLElement
+
+  it("mostra as categorias do mês com valor e percentual", async () => {
+    await openAnalysis()
+
+    const where = await card("Onde foi o dinheiro")
+    expect(where).toHaveTextContent("Dezembro/26 · R$ 4.000,00 com o planejado")
+    const rows = within(where).getAllByRole("listitem")
+    expect(rows[0]).toHaveTextContent("🛒 Mercado")
+    expect(rows[0]).toHaveTextContent("R$ 3.000,00 · 75%")
+    expect(rows[1]).toHaveTextContent("❔ Outros")
+    expect(rows[1]).toHaveTextContent("R$ 1.000,00 · 25%")
+  })
+
+  it("compara com o mês anterior com a variação", async () => {
+    await openAnalysis()
+
+    const compare = await card("Comparado a")
+    expect(within(compare).getByRole("combobox")).toHaveTextContent("Novembro/26")
+    await waitFor(() => expect(within(compare).getAllByRole("listitem")).toHaveLength(3))
+    const rows = within(compare).getAllByRole("listitem")
+    expect(rows[0]).toHaveTextContent("❔ Outros")
+    expect(rows[0]).toHaveTextContent("R$ 400,00 → R$ 1.000,00")
+    expect(within(rows[0]).getByText("▲ +R$ 600,00")).toHaveClass("text-destructive")
+    expect(rows[1]).toHaveTextContent("🛒 Mercado")
+    expect(rows[1]).toHaveTextContent("R$ 3.500,00 → R$ 3.000,00")
+    expect(within(rows[1]).getByText("▼ −R$ 500,00")).toHaveClass("text-positive")
+    expect(rows[2]).toHaveTextContent("Total")
+    expect(rows[2]).toHaveTextContent("R$ 3.900,00 → R$ 4.000,00")
+    expect(rows[2]).toHaveTextContent("▲ +R$ 100,00")
+  })
+
+  it("mostra o poupado do mês e a meta", async () => {
+    await openAnalysis()
+
+    const savings = await card("Poupança")
+    expect(savings).toHaveTextContent("Poupado em dezembro: R$ 8.300,00 (meta R$ 9.300,00)")
+    expect(savings).toHaveTextContent("Entradas − gasto − planejado. Verde quando bateu a meta.")
+    expect(await card("Gasto mês a mês")).toHaveTextContent("2 meses até Dezembro/26")
+  })
+
+  it("volta a comparar com o mês anterior quando o mês do header muda", async () => {
+    Element.prototype.hasPointerCapture ??= () => false
+    Element.prototype.scrollIntoView ??= () => {}
+    const { user } = await openAnalysis({ "GET /api/months/2027-01": { ...december, month: "2027-01" } })
+    const compare = await card("Comparado a")
+    await user.click(within(compare).getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "Agosto/26" }))
+    await waitFor(() => expect(within(compare).getByRole("combobox")).toHaveTextContent("Agosto/26"))
+
+    await user.click(screen.getByRole("button", { name: "Próximo mês" }))
+
+    expect(await screen.findByText("Janeiro/27")).toBeInTheDocument()
+    await waitFor(async () => expect(within(await card("Comparado a")).getByRole("combobox")).toHaveTextContent("Dezembro/26"))
+  })
+
+  it("categoria desconhecida aparece com ❔", async () => {
+    const unknown = trend("2026-12", {}, [[999, 100_000]])
+    await openAnalysis({ "GET /api/trends": [unknown] })
+
+    expect(within(await card("Onde foi o dinheiro")).getAllByRole("listitem")[0]).toHaveTextContent(/^❔R\$ 1\.000,00/)
+  })
+
+  it("a barrinha é proporcional à maior categoria e estorno fica sem barra", async () => {
+    const refund = trend("2026-12", {}, [[6, 300_000], [17, 100_000], [999, -6_000]])
+    await openAnalysis({ "GET /api/trends": [refund] })
+
+    const bars = within(await card("Onde foi o dinheiro"))
+      .getAllByRole("listitem")
+      .map((row) => (row.querySelector("[style]") as HTMLElement).style.width)
+    expect(bars).toEqual(["100%", `${(100_000 / 300_000) * 100}%`, "0%"])
+  })
+
+  it("ordena a comparação pela maior variação", async () => {
+    const before = trend("2026-11", {}, [[6, 10_000], [17, 300_000], [999, 15_000]])
+    const after = trend("2026-12", {}, [[6, 30_000], [17, 295_001]])
+    await openAnalysis({
+      "GET /api/trends": (_: unknown, search: string): Reply => [200, search.endsWith("months=1") ? [before] : [after]],
+    })
+
+    const compare = await card("Comparado a")
+    await waitFor(() => expect(within(compare).getAllByRole("listitem")).toHaveLength(4))
+    const rows = within(compare).getAllByRole("listitem")
+    expect(rows[0]).toHaveTextContent("🛒 Mercado")
+    expect(rows[1]).toHaveTextContent("R$ 150,00 → R$ 0,00")
+    expect(rows[2]).toHaveTextContent("❔ Outros")
+    expect(rows[3]).toHaveTextContent("R$ 3.250,00 → R$ 3.250,01")
+    expect(within(rows[3]).getByText("▲ +R$ 0,01")).toHaveClass("text-destructive")
+  })
+
+  it("mês comparado sem lançamentos conta como zero", async () => {
+    await openAnalysis({
+      "GET /api/trends": (_: unknown, search: string): Reply => [200, search.endsWith("months=1") ? [] : series],
+    })
+
+    const compare = await card("Comparado a")
+    await waitFor(() => expect(within(compare).getAllByRole("listitem")).toHaveLength(3))
+    expect(within(compare).getAllByRole("listitem")[2]).toHaveTextContent("R$ 0,00 → R$ 4.000,00")
+  })
+
+  it("variação zero aparece em cinza e sem seta", async () => {
+    const before = trend("2026-11", {}, [[6, 100_000], [17, 50_000]])
+    const after = trend("2026-12", {}, [[6, 50_000], [17, 100_000]])
+    await openAnalysis({
+      "GET /api/trends": (_: unknown, search: string): Reply => [200, search.endsWith("months=1") ? [before] : [after]],
+    })
+
+    const compare = await card("Comparado a")
+    await waitFor(() => expect(within(compare).getAllByRole("listitem")).toHaveLength(3))
+    const total = within(compare).getAllByRole("listitem")[2]
+    expect(total).toHaveTextContent("R$ 1.500,00 → R$ 1.500,00")
+    expect(total).not.toHaveTextContent(/[▲▼]/)
+    expect(within(total).getByText("R$ 0,00")).toHaveClass("text-muted-foreground")
+  })
+
+  it("total do mês sem gasto líquido mostra — no percentual", async () => {
+    const refunded = trend("2026-12", {}, [[6, 10_000], [17, -10_000]])
+    await openAnalysis({ "GET /api/trends": [refunded] })
+
+    const rows = within(await card("Onde foi o dinheiro")).getAllByRole("listitem")
+    expect(rows[0]).toHaveTextContent("R$ 100,00 · —")
+    expect(rows[1]).toHaveTextContent("−R$ 100,00 · —")
+  })
+
+  it("total positivo, mesmo de um centavo, mostra o percentual", async () => {
+    const cent = trend("2026-12", {}, [[6, 10_001], [17, -10_000]])
+    await openAnalysis({ "GET /api/trends": [cent] })
+
+    const rows = within(await card("Onde foi o dinheiro")).getAllByRole("listitem")
+    expect(rows[0]).toHaveTextContent("R$ 100,01 · 1000100%")
+  })
+
+  it("mostra toast quando a comparação não carrega", async () => {
+    await openAnalysis({
+      "GET /api/trends": (_: unknown, search: string): Reply =>
+        search.endsWith("months=1") ? [500, { message: "Erro interno." }] : [200, series],
+    })
+
+    expect(await screen.findByText("Não foi possível carregar a análise")).toBeInTheDocument()
+  })
+
+  it("mês do seletor fora da série conta como zero", async () => {
+    await openAnalysis({ "GET /api/trends": (_: unknown, search: string): Reply => [200, search.endsWith("months=1") ? [] : [series[0]]] })
+
+    expect(await card("Onde foi o dinheiro")).toHaveTextContent("Dezembro/26 · R$ 0,00 com o planejado")
+    expect(await card("Poupança")).toHaveTextContent("Poupado em dezembro: R$ 0,00 (meta R$ 0,00)")
+  })
+
+  it("mostra toast quando a análise não carrega", async () => {
+    await openAnalysis({ "GET /api/trends": () => [500, { message: "Erro interno." }] })
+
+    expect(await screen.findByText("Não foi possível carregar a análise")).toBeInTheDocument()
+  })
+
+  it("sem lançamentos mostra o card vazio", async () => {
+    await openAnalysis({ "GET /api/trends": [] })
+
+    expect(await screen.findByText("Sem lançamentos ainda")).toBeInTheDocument()
+    expect(
+      screen.getByText("Os gráficos aparecem assim que houver entradas ou gastos até este mês."),
+    ).toBeInTheDocument()
+    expect(screen.queryByText("Onde foi o dinheiro")).not.toBeInTheDocument()
+  })
+
+  it("busca a análise do mês do seletor", async () => {
+    const { server } = await openAnalysis()
+
+    await card("Onde foi o dinheiro")
+    const searches = server.calls.filter((c) => c.path === "/api/trends").map((c) => c.search)
+    expect(searches).toContain("?to=2026-12&months=12")
+    expect(searches).toContain("?to=2026-11&months=1")
+  })
+
+  it("chip 24M busca 24 meses", async () => {
+    const { user, server } = await openAnalysis()
+    await card("Gasto mês a mês")
+    const searches = () => server.calls.filter((c) => c.path === "/api/trends").map((c) => c.search)
+
+    await user.click(screen.getByRole("tab", { name: "24M" }))
+    await waitFor(() => expect(searches()).toContain("?to=2026-12&months=24"))
+    await user.click(screen.getByRole("tab", { name: "Tudo" }))
+    await waitFor(() => expect(searches()).toContain("?to=2026-12&months=120"))
+    expect(searches()).not.toContain("?to=2026-11&months=24")
+  })
+
+  it("compara com o mês escolhido no seletor", async () => {
+    Element.prototype.hasPointerCapture ??= () => false
+    Element.prototype.scrollIntoView ??= () => {}
+    const { user, server } = await openAnalysis()
+    const compare = await card("Comparado a")
+
+    await user.click(within(compare).getByRole("combobox"))
+    expect(screen.getAllByRole("option")).toHaveLength(24)
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Novembro/26")
+    expect(screen.getAllByRole("option")[23]).toHaveTextContent("Dezembro/24")
+    await user.click(screen.getByRole("option", { name: "Agosto/26" }))
+
+    await waitFor(() =>
+      expect(server.calls.some((c) => c.path === "/api/trends" && c.search === "?to=2026-08&months=1")).toBe(true),
+    )
+    await waitFor(() => expect(within(compare).getAllByRole("listitem")[0]).toHaveTextContent("▲ +R$ 2.000,00"))
+    const rows = within(compare).getAllByRole("listitem")
+    expect(rows[0]).toHaveTextContent("R$ 1.000,00 → R$ 3.000,00")
+    expect(rows[1]).toHaveTextContent("R$ 0,00 → R$ 1.000,00")
+  })
+})
+
+describe("Análise: regras dos gráficos", () => {
+  it("rótulo do eixo em milhares de reais", () => {
+    expect(reais(1_230_000)).toBe("12k")
+    expect(reais(150_000)).toBe("2k")
+    expect(reais(0)).toBe("0k")
+  })
+
+  it("cor da barra da poupança", () => {
+    expect(savingsColor(-1, 0)).toBe("var(--destructive)")
+    expect(savingsColor(0, 0)).toBe("var(--positive)")
+    expect(savingsColor(930_000, 930_000)).toBe("var(--positive)")
+    expect(savingsColor(929_999, 930_000)).toBe("var(--color-saved)")
   })
 })

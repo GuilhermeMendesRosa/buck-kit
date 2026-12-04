@@ -38,7 +38,7 @@ import {
 
 type BalanceProps = { api: Api; month: string; view: Schemas["MonthView"] }
 
-const LEGEND = [
+export const LEGEND = [
   ["recurring", "Recorrente"],
   ["installment", "Parcelas"],
   ["one_off", "Pontual"],

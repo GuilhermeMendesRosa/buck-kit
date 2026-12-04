@@ -94,6 +94,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Responde sem API key; o deploy usa para saber se a API subiu. */
+        get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/incomes": {
         parameters: {
             query?: never;
@@ -161,6 +178,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/trends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Os meses até `to`, do mais antigo ao mais novo, sem os meses vazios do começo. */
+        get: operations["get_trends"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -171,6 +205,13 @@ export interface components {
             /** Format: int64 */
             id: number;
             name: string;
+        };
+        /** @description Quanto foi para uma categoria no mês, planejado e antecipação inclusos. */
+        CategorySpend: {
+            /** Format: int64 */
+            category_id: number;
+            /** Format: int64 */
+            cents: number;
         };
         ErrorBody: {
             message: string;
@@ -254,6 +295,9 @@ export interface components {
             /** Format: int64 */
             savings_goal_cents: number;
         };
+        Health: {
+            status: string;
+        };
         /** @description Entrada fixa (série: `start_month`..`end_month`) ou variável (`month` e `date`). */
         Income: {
             /** Format: int64 */
@@ -316,6 +360,17 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        /** @description Gasto não planejado do mês por tipo. */
+        KindTotals: {
+            /** Format: int64 */
+            estimate: number;
+            /** Format: int64 */
+            installment: number;
+            /** Format: int64 */
+            one_off: number;
+            /** Format: int64 */
+            recurring: number;
+        };
         MonthSummary: {
             /**
              * Format: int64
@@ -354,6 +409,15 @@ export interface components {
              * @description Σ dos gastos não planejados do mês, estimativas inclusive.
              */
             spent_cents: number;
+        };
+        /** @description Um mês da série da Análise. */
+        MonthTrend: {
+            /** @description Maior gasto primeiro, sem categorias zeradas. */
+            categories: components["schemas"]["CategorySpend"][];
+            kinds: components["schemas"]["KindTotals"];
+            /** @example 2026-12 */
+            month: string;
+            summary: components["schemas"]["MonthSummary"];
         };
         MonthView: {
             expenses: components["schemas"]["ExpenseInMonth"][];
@@ -611,6 +675,25 @@ export interface operations {
             };
         };
     };
+    health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
     create_income: {
         parameters: {
             query?: never;
@@ -772,6 +855,38 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_trends: {
+        parameters: {
+            query: {
+                /** @description AAAA-MM: o último mês da série. */
+                to: string;
+                /** @description Quantos meses até `to`, de 1 a 120. Padrão: 12. */
+                months?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonthTrend"][];
+                };
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
