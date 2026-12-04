@@ -360,6 +360,28 @@ describe("Balanço", () => {
     expect(screen.getByRole("dialog", { name: "Nova entrada" })).toBeInTheDocument()
     expect(within(dialog).getByLabelText("Nome")).toHaveValue("Freela")
   })
+
+  it("mostra o total que entrou no mês", async () => {
+    renderApp({ "GET /api/months/2026-12": december })
+
+    const kpi = (await screen.findByText("Entrou em dezembro")).parentElement?.parentElement
+    expect(kpi).toHaveTextContent("R$ 12.300,00")
+    expect(kpi).toHaveTextContent("fixo R$ 8.200,00 + variável R$ 4.100,00")
+  })
+
+  it("qualquer entrada mostra o total que entrou", async () => {
+    const cent = emptyMonth("2026-12")
+    renderApp({ "GET /api/months/2026-12": { ...cent, summary: { ...cent.summary, income_cents: 1 } } })
+
+    expect(await screen.findByText("Entrou em dezembro")).toBeInTheDocument()
+  })
+
+  it("mês vazio não mostra o total que entrou", async () => {
+    renderApp({ "GET /api/months/2026-12": emptyMonth("2026-12") })
+
+    await screen.findByText(/Sem entradas nem meta neste mês/)
+    expect(screen.queryByText(/Entrou em/)).not.toBeInTheDocument()
+  })
 })
 
 const expense = (
@@ -389,12 +411,39 @@ const withExpenses: Schemas["MonthView"] = {
 }
 
 describe("Gastos", () => {
+  it("mantém a aba Parcelamento ao trocar de mês", async () => {
+    const user = userEvent.setup()
+    renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "GET /api/months/2027-01": { ...withExpenses, month: "2027-01" },
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
+    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
+
+    await user.click(screen.getByRole("button", { name: "Próximo mês" }))
+
+    expect(await screen.findByText("Janeiro/27")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Parcelamento/ })).toHaveAttribute("aria-selected", "true"))
+  })
+
+  it("barra de baixo troca para Gastos", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const nav = screen.getByRole("navigation", { name: "Navegação" })
+    await user.click(within(nav).getByRole("tab", { name: "Gastos" }))
+
+    expect(screen.getByRole("tabpanel", { name: /Recorrente/ })).toBeInTheDocument()
+  })
+
   it("lista cada tipo de gasto na sua aba com k/N", async () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
 
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     let panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
     expect(within(panel).getAllByText("Academia").length).toBeGreaterThan(0)
     expect(within(panel).queryByText("Pneus")).not.toBeInTheDocument()
@@ -424,7 +473,7 @@ describe("Gastos", () => {
       "POST /api/expenses": () => [201, { id: 20 }],
     })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
@@ -469,7 +518,7 @@ describe("Gasto planejado", () => {
     await screen.findByText(/Ainda dá pra gastar/)
     expect(screen.getByText("Pontual R$ 33,40")).toBeInTheDocument()
 
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     expect(screen.getByText("+ R$ 5.000,00 planejado (fora do limite)")).toBeInTheDocument()
     const ruler = screen.getByRole("img", { name: "Régua do limite" })
     expect(ruler.querySelector("[data-kind=one_off]")).toHaveStyle({ width: `${(3_340 / 300_000) * 100}%` })
@@ -504,7 +553,7 @@ describe("Gasto planejado", () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": withPlanned })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
 
     const panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
     expect(within(panel).queryByText("No limite")).not.toBeInTheDocument()
@@ -515,7 +564,7 @@ describe("Gasto planejado", () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": { ...withPlanned, expenses: [iphone] } })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     const panel = screen.getByRole("tabpanel", { name: /Pontual/ })
@@ -528,7 +577,7 @@ describe("Gasto planejado", () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
 
     expect(screen.queryByText(/planejado \(fora do limite\)/)).not.toBeInTheDocument()
   })
@@ -540,7 +589,7 @@ describe("Gasto planejado", () => {
       "POST /api/expenses": () => [201, { id: 20 }],
     })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
 
     await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
     const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
@@ -562,7 +611,7 @@ describe("Gasto planejado", () => {
       "PATCH /api/expenses/15": () => [200, iphone],
     })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     await user.click(screen.getByRole("button", { name: "Editar iPhone" }))
@@ -588,7 +637,7 @@ describe("Gasto planejado", () => {
 describe("Edição e erros", () => {
   const openExpenses = async (user: ReturnType<typeof userEvent.setup>, tab: RegExp) => {
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: tab }))
   }
 
@@ -990,7 +1039,7 @@ describe("Valores e totais", () => {
       "POST /api/expenses": () => [201, { id: 22 }],
     })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     for (const typed of ["-15,30", "abc"]) {
@@ -1019,7 +1068,7 @@ describe("Valores e totais", () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     const footer = screen.getByText("Total pontual").closest("tr") as HTMLElement
@@ -1034,7 +1083,7 @@ describe("Valores e totais", () => {
     })
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [old] } })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
 
     await user.click(screen.getByRole("button", { name: "Editar Notebook" }))
@@ -1070,7 +1119,7 @@ describe("Contrato visual do mockup", () => {
     summary: { ...emptyMonth("2026-12").summary, ...summary },
   })
   const goTo = async (user: ReturnType<typeof userEvent.setup>, tab: RegExp) => {
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: tab }))
     return screen.getByRole("tabpanel", { name: tab })
   }
@@ -1269,7 +1318,7 @@ describe("Contrato visual do mockup", () => {
     const user = userEvent.setup()
     renderApp({ "GET /api/months/2026-12": withExpenses })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
 
     expect(screen.getByRole("tab", { name: /Estimativas/ }).querySelector("i")).toHaveClass("outline-est")
     expect(screen.getByRole("tab", { name: /Recorrente/ }).querySelector("i")).not.toHaveClass("outline-est")
@@ -1348,7 +1397,7 @@ describe("Cor do valor", () => {
     const zero = expense({ id: 60, kind: "one_off", name: "Brinde", amount_cents: 0, month: "2026-12", date: "2026-12-01" })
     renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [...withExpenses.expenses, zero] } })
     await screen.findByText(/Ainda dá pra gastar/)
-    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getAllByRole("tab", { name: "Gastos" })[0])
     await user.click(screen.getByRole("tab", { name: /Pontual/ }))
 
     const row = screen.getByText("Brinde", { selector: "td" }).closest("tr") as HTMLElement

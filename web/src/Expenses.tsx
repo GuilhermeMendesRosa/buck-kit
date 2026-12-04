@@ -169,7 +169,7 @@ export function Expenses({ api, month, view, categories }: ExpensesProps) {
       </Tabs>
 
       <Button
-        className="fixed right-5 bottom-6 h-12 rounded-full px-5 shadow-[0_10px_24px_-6px_rgb(119_56_178/0.45)] sm:hidden"
+        className="fixed right-5 bottom-[calc(5rem+env(safe-area-inset-bottom))] h-12 rounded-full px-5 shadow-[0_10px_24px_-6px_rgb(119_56_178/0.45)] sm:hidden"
         onClick={add}
       >
         {newLabel}

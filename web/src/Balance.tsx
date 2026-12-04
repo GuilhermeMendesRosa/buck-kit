@@ -93,6 +93,20 @@ export function Balance({ api, month, view }: BalanceProps) {
               ))}
             </div>
           )}
+          {summary.income_cents > 0 && (
+            <div className="mt-4 flex items-baseline justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+              <div>
+                <div className="text-sm text-muted-foreground">Entrou em {monthName(month)}</div>
+                <div className="mt-0.5 text-xs text-muted-foreground">
+                  fixo {formatMoney(summary.fixed_income_cents)} + variável{" "}
+                  {formatMoney(summary.income_cents - summary.fixed_income_cents)}
+                </div>
+              </div>
+              <div className="font-display text-xl font-bold whitespace-nowrap tabular-nums sm:text-2xl">
+                {formatMoney(summary.income_cents)}
+              </div>
+            </div>
+          )}
         </div>
 
         {empty ? (

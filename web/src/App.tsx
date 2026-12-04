@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
@@ -43,8 +43,14 @@ function monthFromUrl(): string {
   return month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : currentMonth()
 }
 
+const TABS = [
+  ["balance", "Balanço"],
+  ["expenses", "Gastos"],
+] as const
+
 function Screen({ api }: { api: Api }) {
   const [month, setMonth] = useState(monthFromUrl)
+  const [tab, setTab] = useState("balance")
   const view = useQuery({
     queryKey: ["month", month],
     queryFn: async () => {
@@ -54,6 +60,7 @@ function Screen({ api }: { api: Api }) {
       if (!data) throw new Error(`GET /api/months/${month} failed`)
       return data
     },
+    placeholderData: keepPreviousData,
   })
 
   const categories = useQuery({
@@ -72,7 +79,7 @@ function Screen({ api }: { api: Api }) {
   }
 
   return (
-    <Tabs defaultValue="balance" className="min-h-svh gap-0">
+    <Tabs value={tab} onValueChange={setTab} className="min-h-svh gap-0">
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-3 pb-4 sm:h-16 sm:flex-nowrap sm:border-b sm:border-border sm:px-8 sm:pb-0">
         <div className="hidden font-display text-lg font-bold text-primary sm:block">buck-kit</div>
         <div className="flex w-full items-center justify-between gap-1 sm:w-auto">
@@ -86,13 +93,17 @@ function Screen({ api }: { api: Api }) {
             ›
           </Button>
         </div>
-        <TabsList className="mx-2 h-10 w-full border border-border bg-card sm:mx-0 sm:w-60">
-          <HeaderTab value="balance">Balanço</HeaderTab>
-          <HeaderTab value="expenses">Gastos</HeaderTab>
-        </TabsList>
+        <NavTabs className="hidden h-10 w-60 sm:flex" />
       </header>
 
-      <main className="mx-auto w-full max-w-5xl px-5 pt-2 pb-8 sm:px-8 sm:pt-8">
+      <nav
+        aria-label="Navegação"
+        className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:hidden"
+      >
+        <NavTabs className="h-12 w-full" />
+      </nav>
+
+      <main className="mx-auto w-full max-w-5xl px-5 pt-2 pb-24 sm:px-8 sm:pt-8 sm:pb-8">
         {view.data ? (
           <>
             <TabsContent value="balance">
@@ -107,6 +118,18 @@ function Screen({ api }: { api: Api }) {
         )}
       </main>
     </Tabs>
+  )
+}
+
+function NavTabs({ className }: { className: string }) {
+  return (
+    <TabsList className={`border border-border bg-card ${className}`}>
+      {TABS.map(([value, label]) => (
+        <HeaderTab key={value} value={value}>
+          {label}
+        </HeaderTab>
+      ))}
+    </TabsList>
   )
 }
 
