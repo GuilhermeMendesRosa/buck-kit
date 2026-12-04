@@ -1,0 +1,592 @@
+//! Handlers HTTP e o contrato OpenAPI (ADR 0005). Validação aqui (422); regra em `domain`.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+use utoipa::{IntoParams, OpenApi, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::db;
+use crate::domain::{
+    self, Category, Expense, ExpenseKind, Income, IncomeKind, Month, MonthView, Payment,
+    SeriesChange, split_series_at,
+};
+
+#[derive(OpenApi)]
+#[openapi(info(
+    title = "buck-kit",
+    description = "API do buck-kit. Valores em centavos."
+))]
+struct ApiDoc;
+
+pub fn router() -> OpenApiRouter<SqlitePool> {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(get_month))
+        .routes(routes!(list_categories))
+        .routes(routes!(put_goal))
+        .routes(routes!(create_income))
+        .routes(routes!(update_income, delete_income))
+        .routes(routes!(create_expense))
+        .routes(routes!(update_expense, delete_expense))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ErrorBody {
+    pub message: String,
+}
+
+#[derive(Debug)]
+pub enum ApiError {
+    Validation(&'static str),
+    NotFound,
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        ApiError::Database(error)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            ApiError::Validation(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
+            ApiError::NotFound => (StatusCode::NOT_FOUND, "Lançamento não encontrado."),
+            ApiError::Database(error) => {
+                eprintln!("database error: {error}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "Erro interno.")
+            }
+        };
+        let body = ErrorBody {
+            message: message.to_owned(),
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+fn parse_month(text: &str) -> ApiResult<Month> {
+    text.parse()
+        .map_err(|_| ApiError::Validation("Mês inválido: use AAAA-MM."))
+}
+
+fn required_month(text: Option<String>) -> ApiResult<Month> {
+    parse_month(&text.ok_or(ApiError::Validation("Informe o mês."))?)
+}
+
+fn optional_month(text: Option<String>) -> ApiResult<Option<Month>> {
+    text.map(|text| parse_month(&text)).transpose()
+}
+
+fn valid_date(text: Option<String>) -> ApiResult<String> {
+    let text = text.unwrap_or_default();
+    let date_shape = |b: &[u8]| {
+        b.len() == 10
+            && b.iter().enumerate().all(|(i, c)| match i {
+                4 | 7 => *c == b'-',
+                _ => c.is_ascii_digit(),
+            })
+    };
+    if date_shape(text.as_bytes()) && parse_month(&text[..7]).is_ok() {
+        Ok(text)
+    } else {
+        Err(ApiError::Validation("Data inválida: use AAAA-MM-DD."))
+    }
+}
+
+/// Nome sem espaços nas pontas e valor diferente de zero.
+fn valid_name_and_amount(name: &str, amount_cents: i64) -> ApiResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ApiError::Validation("O nome não pode ficar vazio."));
+    }
+    if amount_cents == 0 {
+        return Err(ApiError::Validation("O valor não pode ser zero."));
+    }
+    Ok(name.to_owned())
+}
+
+fn series_range(start: Option<String>, end: Option<String>) -> ApiResult<(Month, Option<Month>)> {
+    let start = required_month(start)?;
+    let end = optional_month(end)?;
+    if end.is_some_and(|end| end < start) {
+        return Err(ApiError::Validation(
+            "O mês final não pode ser antes do inicial.",
+        ));
+    }
+    Ok((start, end))
+}
+
+fn valid_installments(installments: Option<i64>) -> ApiResult<i64> {
+    installments.filter(|n| *n >= 1).ok_or(ApiError::Validation(
+        "O número de parcelas deve ser pelo menos 1.",
+    ))
+}
+
+/// Troca o mês só quando o campo veio no corpo.
+fn replace_month(field: &mut Option<Month>, text: Option<String>) -> ApiResult<()> {
+    if let Some(text) = text {
+        *field = Some(parse_month(&text)?);
+    }
+    Ok(())
+}
+
+/// Troca a data só quando o campo veio no corpo.
+fn replace_date(field: &mut Option<String>, text: Option<String>) -> ApiResult<()> {
+    if text.is_some() {
+        *field = Some(valid_date(text)?);
+    }
+    Ok(())
+}
+
+/// Como a série muda a partir de `at`; 422 se ela já acabou antes desse mês.
+fn series_change(start: Month, end: Option<Month>, at: Month) -> ApiResult<SeriesChange> {
+    split_series_at(start, end, at).ok_or(ApiError::Validation(
+        "O lançamento não está ativo neste mês.",
+    ))
+}
+
+async fn find_income(pool: &SqlitePool, id: i64) -> ApiResult<Income> {
+    db::get_income(pool, id).await?.ok_or(ApiError::NotFound)
+}
+
+async fn find_expense(pool: &SqlitePool, id: i64) -> ApiResult<Expense> {
+    db::get_expense(pool, id).await?.ok_or(ApiError::NotFound)
+}
+
+async fn ensure_category(pool: &SqlitePool, id: i64) -> ApiResult<()> {
+    if db::category_exists(pool, id).await? {
+        Ok(())
+    } else {
+        Err(ApiError::Validation("Categoria inexistente."))
+    }
+}
+
+/// Mês da tela de onde a edição ou remoção parte.
+#[derive(Deserialize, IntoParams)]
+pub struct AtMonth {
+    /// AAAA-MM. Em série, a mudança vale deste mês em diante.
+    pub month: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/months/{month}",
+    params(("month" = String, Path, description = "AAAA-MM")),
+    responses(
+        (status = 200, body = MonthView),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn get_month(
+    State(pool): State<SqlitePool>,
+    Path(month): Path<String>,
+) -> ApiResult<Json<MonthView>> {
+    let month = parse_month(&month)?;
+    let incomes = db::list_incomes(&pool).await?;
+    let expenses = db::list_expenses(&pool).await?;
+    let goals = db::list_goals(&pool).await?;
+    Ok(Json(domain::month_view(month, &incomes, &expenses, &goals)))
+}
+
+#[utoipa::path(get, path = "/api/categories", responses((status = 200, body = Vec<Category>)))]
+async fn list_categories(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Category>>> {
+    Ok(Json(db::list_categories(&pool).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct GoalInput {
+    pub savings_goal_cents: i64,
+}
+
+/// Define a meta de poupança do mês em diante.
+#[utoipa::path(
+    put,
+    path = "/api/goals/{month}",
+    params(("month" = String, Path, description = "AAAA-MM")),
+    request_body = GoalInput,
+    responses((status = 204), (status = 422, body = ErrorBody))
+)]
+async fn put_goal(
+    State(pool): State<SqlitePool>,
+    Path(month): Path<String>,
+    Json(input): Json<GoalInput>,
+) -> ApiResult<StatusCode> {
+    db::upsert_goal(&pool, parse_month(&month)?, input.savings_goal_cents).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Entrada nova. Fixa pede `start_month` (e `end_month` opcional); variável pede `month` e `date`.
+#[derive(Deserialize, ToSchema)]
+pub struct IncomeInput {
+    pub name: String,
+    pub amount_cents: i64,
+    pub kind: IncomeKind,
+    pub month: Option<String>,
+    pub date: Option<String>,
+    pub start_month: Option<String>,
+    pub end_month: Option<String>,
+}
+
+fn income_from_input(input: IncomeInput) -> ApiResult<Income> {
+    let name = valid_name_and_amount(&input.name, input.amount_cents)?;
+    let mut income = Income {
+        id: 0,
+        name,
+        amount_cents: input.amount_cents,
+        kind: input.kind,
+        month: None,
+        date: None,
+        start_month: None,
+        end_month: None,
+    };
+    match input.kind {
+        IncomeKind::Variable => {
+            income.month = Some(required_month(input.month)?);
+            income.date = Some(valid_date(input.date)?);
+        }
+        IncomeKind::Fixed => {
+            let (start, end) = series_range(input.start_month, input.end_month)?;
+            income.start_month = Some(start);
+            income.end_month = end;
+        }
+    }
+    Ok(income)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/incomes",
+    request_body = IncomeInput,
+    responses((status = 201, body = Income), (status = 422, body = ErrorBody))
+)]
+async fn create_income(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<IncomeInput>,
+) -> ApiResult<(StatusCode, Json<Income>)> {
+    let income = db::insert_income(&pool, &income_from_input(input)?).await?;
+    Ok((StatusCode::CREATED, Json(income)))
+}
+
+/// Edição de entrada. Na variável, `month` e `date` ausentes ficam como estão.
+#[derive(Deserialize, ToSchema)]
+pub struct IncomeUpdate {
+    pub name: String,
+    pub amount_cents: i64,
+    pub month: Option<String>,
+    pub date: Option<String>,
+}
+
+/// Edita a entrada. Fixa: vale de `month` em diante; variável: edita direto.
+#[utoipa::path(
+    patch,
+    path = "/api/incomes/{id}",
+    params(("id" = i64, Path), AtMonth),
+    request_body = IncomeUpdate,
+    responses(
+        (status = 200, body = Income),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn update_income(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Query(at): Query<AtMonth>,
+    Json(input): Json<IncomeUpdate>,
+) -> ApiResult<Json<Income>> {
+    let at = parse_month(&at.month)?;
+    let name = valid_name_and_amount(&input.name, input.amount_cents)?;
+    let old = find_income(&pool, id).await?;
+    let mut new = Income {
+        name,
+        amount_cents: input.amount_cents,
+        ..old.clone()
+    };
+    match (old.kind, old.start_month) {
+        (IncomeKind::Fixed, Some(start)) => {
+            let change = series_change(start, old.end_month, at)?;
+            Ok(Json(edit_income_series(&pool, old, new, change, at).await?))
+        }
+        _ => {
+            replace_month(&mut new.month, input.month)?;
+            replace_date(&mut new.date, input.date)?;
+            db::update_income(&pool, &new).await?;
+            Ok(Json(new))
+        }
+    }
+}
+
+/// Edita a entrada fixa a partir de `at`: substitui, ou encerra em `at − 1` e cria outra.
+async fn edit_income_series(
+    pool: &SqlitePool,
+    old: Income,
+    mut new: Income,
+    change: SeriesChange,
+    at: Month,
+) -> ApiResult<Income> {
+    let mut tx = pool.begin().await?;
+    let saved = match change {
+        SeriesChange::Replace => {
+            db::update_income(&mut *tx, &new).await?;
+            new
+        }
+        SeriesChange::EndAt(previous) => {
+            let ended = Income {
+                end_month: Some(previous),
+                ..old
+            };
+            db::update_income(&mut *tx, &ended).await?;
+            new.start_month = Some(at);
+            db::insert_income(&mut *tx, &new).await?
+        }
+    };
+    tx.commit().await?;
+    Ok(saved)
+}
+
+/// Remove a entrada. Fixa: encerra no mês anterior a `month` (ou apaga, se começa nele).
+#[utoipa::path(
+    delete,
+    path = "/api/incomes/{id}",
+    params(("id" = i64, Path), AtMonth),
+    responses(
+        (status = 204),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn delete_income(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Query(at): Query<AtMonth>,
+) -> ApiResult<StatusCode> {
+    let at = parse_month(&at.month)?;
+    let income = find_income(&pool, id).await?;
+    let change = match (income.kind, income.start_month) {
+        (IncomeKind::Fixed, Some(start)) => series_change(start, income.end_month, at)?,
+        _ => SeriesChange::Replace,
+    };
+    match change {
+        SeriesChange::Replace => db::delete_income(&pool, id).await?,
+        SeriesChange::EndAt(previous) => {
+            let ended = Income {
+                end_month: Some(previous),
+                ..income
+            };
+            db::update_income(&pool, &ended).await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Gasto novo. Recorrente e estimativa pedem `start_month` (e `end_month` opcional);
+/// parcelamento pede `start_month` e `installments`; pontual pede `month` e `date`.
+#[derive(Deserialize, ToSchema)]
+pub struct ExpenseInput {
+    pub name: String,
+    /// Negativo é cashback.
+    pub amount_cents: i64,
+    pub kind: ExpenseKind,
+    pub payment: Payment,
+    pub category_id: i64,
+    pub month: Option<String>,
+    pub date: Option<String>,
+    pub start_month: Option<String>,
+    pub end_month: Option<String>,
+    pub installments: Option<i64>,
+}
+
+async fn expense_from_input(pool: &SqlitePool, input: ExpenseInput) -> ApiResult<Expense> {
+    let name = valid_name_and_amount(&input.name, input.amount_cents)?;
+    let mut expense = Expense {
+        id: 0,
+        name,
+        amount_cents: input.amount_cents,
+        kind: input.kind,
+        payment: input.payment,
+        category_id: input.category_id,
+        month: None,
+        date: None,
+        start_month: None,
+        end_month: None,
+        installments: None,
+    };
+    match input.kind {
+        ExpenseKind::OneOff => {
+            expense.month = Some(required_month(input.month)?);
+            expense.date = Some(valid_date(input.date)?);
+        }
+        ExpenseKind::Recurring | ExpenseKind::Estimate => {
+            let (start, end) = series_range(input.start_month, input.end_month)?;
+            expense.start_month = Some(start);
+            expense.end_month = end;
+        }
+        ExpenseKind::Installment => {
+            expense.start_month = Some(required_month(input.start_month)?);
+            expense.installments = Some(valid_installments(input.installments)?);
+        }
+    }
+    ensure_category(pool, input.category_id).await?;
+    Ok(expense)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/expenses",
+    request_body = ExpenseInput,
+    responses((status = 201, body = Expense), (status = 422, body = ErrorBody))
+)]
+async fn create_expense(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<ExpenseInput>,
+) -> ApiResult<(StatusCode, Json<Expense>)> {
+    let expense = expense_from_input(&pool, input).await?;
+    let expense = db::insert_expense(&pool, &expense).await?;
+    Ok((StatusCode::CREATED, Json(expense)))
+}
+
+/// Edição de gasto. Campos opcionais ausentes ficam como estão: `month` e `date` no pontual,
+/// `start_month` e `installments` no parcelamento.
+#[derive(Deserialize, ToSchema)]
+pub struct ExpenseUpdate {
+    pub name: String,
+    pub amount_cents: i64,
+    pub payment: Payment,
+    pub category_id: i64,
+    pub month: Option<String>,
+    pub date: Option<String>,
+    pub start_month: Option<String>,
+    pub installments: Option<i64>,
+}
+
+/// Edita o gasto. Recorrente e estimativa: vale de `month` em diante; parcelamento: a compra
+/// inteira; pontual: direto.
+#[utoipa::path(
+    patch,
+    path = "/api/expenses/{id}",
+    params(("id" = i64, Path), AtMonth),
+    request_body = ExpenseUpdate,
+    responses(
+        (status = 200, body = Expense),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn update_expense(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Query(at): Query<AtMonth>,
+    Json(input): Json<ExpenseUpdate>,
+) -> ApiResult<Json<Expense>> {
+    let at = parse_month(&at.month)?;
+    let name = valid_name_and_amount(&input.name, input.amount_cents)?;
+    let old = find_expense(&pool, id).await?;
+    ensure_category(&pool, input.category_id).await?;
+    let mut new = Expense {
+        name,
+        amount_cents: input.amount_cents,
+        payment: input.payment,
+        category_id: input.category_id,
+        ..old.clone()
+    };
+    let saved = match (old.kind, old.start_month) {
+        (ExpenseKind::Recurring | ExpenseKind::Estimate, Some(start)) => {
+            let change = series_change(start, old.end_month, at)?;
+            edit_expense_series(&pool, old, new, change, at).await?
+        }
+        _ => {
+            edit_single_expense(&mut new, input)?;
+            db::update_expense(&pool, &new).await?;
+            new
+        }
+    };
+    Ok(Json(saved))
+}
+
+/// Parcelamento (`start_month`, `installments`) ou pontual (`month`, `date`): campo ausente
+/// fica como está.
+fn edit_single_expense(expense: &mut Expense, input: ExpenseUpdate) -> ApiResult<()> {
+    if expense.kind == ExpenseKind::Installment {
+        replace_month(&mut expense.start_month, input.start_month)?;
+        if input.installments.is_some() {
+            expense.installments = Some(valid_installments(input.installments)?);
+        }
+    } else {
+        replace_month(&mut expense.month, input.month)?;
+        replace_date(&mut expense.date, input.date)?;
+    }
+    Ok(())
+}
+
+/// Edita a série a partir de `at`: substitui, ou encerra em `at − 1` e cria outra a partir de `at`.
+async fn edit_expense_series(
+    pool: &SqlitePool,
+    old: Expense,
+    mut new: Expense,
+    change: SeriesChange,
+    at: Month,
+) -> ApiResult<Expense> {
+    let mut tx = pool.begin().await?;
+    let saved = match change {
+        SeriesChange::Replace => {
+            db::update_expense(&mut *tx, &new).await?;
+            new
+        }
+        SeriesChange::EndAt(previous) => {
+            let ended = Expense {
+                end_month: Some(previous),
+                ..old
+            };
+            db::update_expense(&mut *tx, &ended).await?;
+            new.start_month = Some(at);
+            db::insert_expense(&mut *tx, &new).await?
+        }
+    };
+    tx.commit().await?;
+    Ok(saved)
+}
+
+/// Remove o gasto. Recorrente e estimativa: encerra no mês anterior a `month` (ou apaga, se
+/// começa nele); parcelamento apaga a compra inteira; pontual apaga direto.
+#[utoipa::path(
+    delete,
+    path = "/api/expenses/{id}",
+    params(("id" = i64, Path), AtMonth),
+    responses(
+        (status = 204),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    )
+)]
+async fn delete_expense(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+    Query(at): Query<AtMonth>,
+) -> ApiResult<StatusCode> {
+    let at = parse_month(&at.month)?;
+    let expense = find_expense(&pool, id).await?;
+    let change = match (expense.kind, expense.start_month) {
+        (ExpenseKind::Recurring | ExpenseKind::Estimate, Some(start)) => {
+            series_change(start, expense.end_month, at)?
+        }
+        _ => SeriesChange::Replace,
+    };
+    match change {
+        SeriesChange::Replace => db::delete_expense(&pool, id).await?,
+        SeriesChange::EndAt(previous) => {
+            let ended = Expense {
+                end_month: Some(previous),
+                ..expense
+            };
+            db::update_expense(&pool, &ended).await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

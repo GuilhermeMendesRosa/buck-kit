@@ -1,0 +1,658 @@
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+async fn test_app() -> Router {
+    api::app(api::db::connect("sqlite::memory:").await.unwrap())
+}
+
+async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+async fn create(app: &Router, uri: &str, body: Value) -> i64 {
+    let (status, created) = send(app, "POST", uri, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    created["id"].as_i64().unwrap()
+}
+
+async fn month(app: &Router, month: &str) -> Value {
+    let (status, view) = send(app, "GET", &format!("/api/months/{month}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    view
+}
+
+fn names(view: &Value, list: &str) -> Vec<String> {
+    view[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn salary() -> Value {
+    json!({"name": "Salário", "amount_cents": 1_000_000, "kind": "fixed", "start_month": "2026-12"})
+}
+
+fn expense(kind: &str, name: &str, cents: i64, placement: Value) -> Value {
+    let mut body = json!({"name": name, "amount_cents": cents, "kind": kind,
+                          "payment": "credit", "category_id": 17});
+    body.as_object_mut()
+        .unwrap()
+        .extend(placement.as_object().unwrap().clone());
+    body
+}
+
+fn installment(name: &str, label: (i64, i64)) -> impl Fn(&Value) -> bool {
+    let name = name.to_owned();
+    move |item: &Value| {
+        item["name"] == name.as_str()
+            && item["installment"] == json!({"number": label.0, "total": label.1})
+    }
+}
+
+#[tokio::test]
+async fn month_view_expands_series_and_summary() {
+    let app = test_app().await;
+    create(&app, "/api/incomes", salary()).await;
+    create(
+        &app,
+        "/api/incomes",
+        json!({"name": "13º", "amount_cents": 500_000, "kind": "variable",
+               "month": "2026-12", "date": "2026-12-20"}),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        "PUT",
+        "/api/goals/2026-12",
+        Some(json!({"savings_goal_cents": 300_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for body in [
+        expense(
+            "recurring",
+            "Academia",
+            12_990,
+            json!({"start_month": "2026-12"}),
+        ),
+        expense(
+            "installment",
+            "Pneus",
+            31_250,
+            json!({"start_month": "2026-12", "installments": 12}),
+        ),
+        expense(
+            "one_off",
+            "Mercado",
+            23_040,
+            json!({"month": "2026-12", "date": "2026-12-01"}),
+        ),
+        expense(
+            "one_off",
+            "Cashback",
+            -1_530,
+            json!({"month": "2026-12", "date": "2026-12-01"}),
+        ),
+        expense(
+            "estimate",
+            "Combustível",
+            30_000,
+            json!({"start_month": "2027-01"}),
+        ),
+    ] {
+        create(&app, "/api/expenses", body).await;
+    }
+
+    let december = month(&app, "2026-12").await;
+    assert_eq!(names(&december, "incomes"), ["Salário", "13º"]);
+    assert_eq!(
+        names(&december, "expenses"),
+        ["Academia", "Pneus", "Mercado", "Cashback"]
+    );
+    assert_eq!(
+        december["summary"],
+        json!({"income_cents": 1_500_000, "savings_goal_cents": 300_000,
+               "limit_cents": 1_200_000, "spent_cents": 65_750, "remaining_cents": 1_134_250})
+    );
+
+    let february = month(&app, "2027-02").await;
+    assert_eq!(
+        names(&february, "expenses"),
+        ["Academia", "Pneus", "Combustível"]
+    );
+    assert_eq!(february["summary"]["spent_cents"], 12_990 + 31_250 + 30_000);
+    let expenses = february["expenses"].as_array().unwrap();
+    assert!(expenses.iter().any(installment("Pneus", (3, 12))));
+
+    let march = month(&app, "2027-03").await;
+    assert_eq!(names(&march, "incomes"), ["Salário"]);
+    assert_eq!(march["summary"]["limit_cents"], 700_000);
+
+    assert_eq!(
+        names(&month(&app, "2027-12").await, "expenses"),
+        ["Academia", "Combustível"]
+    );
+    let november = month(&app, "2026-11").await;
+    assert!(names(&november, "incomes").is_empty());
+    assert!(names(&november, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn empty_month_is_ok() {
+    let app = test_app().await;
+    let view = month(&app, "2030-01").await;
+    assert_eq!(view["month"], "2030-01");
+    assert_eq!(view["summary"]["remaining_cents"], 0);
+    assert_eq!(view["incomes"], json!([]));
+    assert_eq!(view["expenses"], json!([]));
+}
+
+#[tokio::test]
+async fn patch_series_applies_from_month() {
+    let app = test_app().await;
+    let id = create(&app, "/api/incomes", salary()).await;
+
+    let (status, edited) = send(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2027-02"),
+        Some(json!({"name": "Salário", "amount_cents": 1_100_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+
+    assert_eq!(
+        month(&app, "2027-01").await["incomes"][0]["amount_cents"],
+        1_000_000
+    );
+    assert_eq!(
+        month(&app, "2027-02").await["incomes"][0]["amount_cents"],
+        1_100_000
+    );
+    assert_eq!(
+        month(&app, "2027-02").await["incomes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let id = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "recurring",
+            "Spotify",
+            2_190,
+            json!({"start_month": "2026-12"}),
+        ),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2027-02"),
+        Some(json!({"name": "Spotify", "amount_cents": 2_390, "payment": "debit", "category_id": 13})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let january = &month(&app, "2027-01").await["expenses"][0];
+    assert_eq!(january["amount_cents"], 2_190);
+    assert_eq!(january["payment"], "credit");
+    let february = month(&app, "2027-02").await;
+    assert_eq!(february["expenses"].as_array().unwrap().len(), 1);
+    assert_eq!(february["expenses"][0]["amount_cents"], 2_390);
+    assert_eq!(february["expenses"][0]["category_id"], 13);
+}
+
+#[tokio::test]
+async fn delete_series_ends_previous_month() {
+    let app = test_app().await;
+    let id = create(&app, "/api/incomes", salary()).await;
+
+    let (status, _) = send(
+        &app,
+        "DELETE",
+        &format!("/api/incomes/{id}?month=2027-02"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(names(&month(&app, "2027-01").await, "incomes"), ["Salário"]);
+    assert!(names(&month(&app, "2027-02").await, "incomes").is_empty());
+
+    let (status, _) = send(
+        &app,
+        "DELETE",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(names(&month(&app, "2026-12").await, "incomes").is_empty());
+
+    let id = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "recurring",
+            "Academia",
+            12_990,
+            json!({"start_month": "2026-12"}),
+        ),
+    )
+    .await;
+    send(
+        &app,
+        "DELETE",
+        &format!("/api/expenses/{id}?month=2027-02"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        names(&month(&app, "2027-01").await, "expenses"),
+        ["Academia"]
+    );
+    assert!(names(&month(&app, "2027-02").await, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn installment_patch_and_delete_whole_purchase() {
+    let app = test_app().await;
+    let id = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "installment",
+            "Fone",
+            8_990,
+            json!({"start_month": "2026-12", "installments": 10}),
+        ),
+    )
+    .await;
+
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2027-02"),
+        Some(
+            json!({"name": "Fone", "amount_cents": 9_990, "payment": "credit",
+                    "category_id": 9, "installments": 4}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let december = &month(&app, "2026-12").await["expenses"][0];
+    assert_eq!(december["amount_cents"], 9_990);
+    assert_eq!(december["installment"], json!({"number": 1, "total": 4}));
+    assert!(names(&month(&app, "2027-04").await, "expenses").is_empty());
+
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2027-02"),
+        Some(
+            json!({"name": "Fone", "amount_cents": 9_990, "payment": "credit",
+                    "category_id": 9, "start_month": "2027-01"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(names(&month(&app, "2026-12").await, "expenses").is_empty());
+    assert_eq!(
+        month(&app, "2027-04").await["expenses"][0]["installment"],
+        json!({"number": 4, "total": 4})
+    );
+
+    send(
+        &app,
+        "DELETE",
+        &format!("/api/expenses/{id}?month=2027-02"),
+        None,
+    )
+    .await;
+    assert!(names(&month(&app, "2027-01").await, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn one_off_patch_and_delete_directly() {
+    let app = test_app().await;
+    let id = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "one_off",
+            "Farmácia",
+            4_870,
+            json!({"month": "2026-12", "date": "2026-12-02"}),
+        ),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2026-12"),
+        Some(
+            json!({"name": "Farmácia", "amount_cents": 4_870, "payment": "debit",
+                    "category_id": 8, "month": "2027-01", "date": "2026-12-31"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(names(&month(&app, "2026-12").await, "expenses").is_empty());
+    assert_eq!(
+        month(&app, "2027-01").await["expenses"][0]["payment"],
+        "debit"
+    );
+
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2027-01"),
+        Some(json!({"name": "Farmácia", "amount_cents": 5_000, "payment": "debit", "category_id": 8})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let kept = &month(&app, "2027-01").await["expenses"][0];
+    assert_eq!(kept["amount_cents"], 5_000);
+    assert_eq!(kept["date"], "2026-12-31");
+
+    send(
+        &app,
+        "DELETE",
+        &format!("/api/expenses/{id}?month=2027-01"),
+        None,
+    )
+    .await;
+    assert!(names(&month(&app, "2027-01").await, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn variable_income_patch_and_delete_directly() {
+    let app = test_app().await;
+    let id = create(
+        &app,
+        "/api/incomes",
+        json!({"name": "PLR", "amount_cents": 200_000, "kind": "variable",
+               "month": "2026-12", "date": "2026-12-10"}),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        Some(json!({"name": "PLR", "amount_cents": 250_000, "date": "2026-12-11"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let income = &month(&app, "2026-12").await["incomes"][0];
+    assert_eq!(income["amount_cents"], 250_000);
+    assert_eq!(income["date"], "2026-12-11");
+
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        Some(json!({"name": "PLR", "amount_cents": 250_000, "month": "2027-01"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(names(&month(&app, "2026-12").await, "incomes").is_empty());
+    let income = &month(&app, "2027-01").await["incomes"][0];
+    assert_eq!(income["date"], "2026-12-11");
+    let id = income["id"].as_i64().unwrap();
+
+    send(
+        &app,
+        "DELETE",
+        &format!("/api/incomes/{id}?month=2027-01"),
+        None,
+    )
+    .await;
+    assert!(names(&month(&app, "2027-01").await, "incomes").is_empty());
+}
+
+#[tokio::test]
+async fn patch_series_at_start_month_replaces_it() {
+    let app = test_app().await;
+    let id = create(&app, "/api/incomes", salary()).await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/incomes/{id}?month=2026-12"),
+        Some(json!({"name": "Salário", "amount_cents": 1_100_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let december = month(&app, "2026-12").await;
+    assert_eq!(names(&december, "incomes"), ["Salário"]);
+    assert_eq!(december["incomes"][0]["amount_cents"], 1_100_000);
+
+    let id = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "estimate",
+            "Gasolina",
+            30_000,
+            json!({"start_month": "2026-12"}),
+        ),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        "PATCH",
+        &format!("/api/expenses/{id}?month=2026-12"),
+        Some(json!({"name": "Gasolina", "amount_cents": 35_000, "payment": "debit", "category_id": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let december = month(&app, "2026-12").await;
+    assert_eq!(names(&december, "expenses"), ["Gasolina"]);
+    assert_eq!(december["expenses"][0]["amount_cents"], 35_000);
+
+    send(
+        &app,
+        "DELETE",
+        &format!("/api/expenses/{id}?month=2026-12"),
+        None,
+    )
+    .await;
+    assert!(names(&month(&app, "2030-01").await, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn ended_series_cannot_change_after_its_end() {
+    let app = test_app().await;
+    let income = create(&app, "/api/incomes", salary()).await;
+    let recurring = create(
+        &app,
+        "/api/expenses",
+        expense(
+            "recurring",
+            "Academia",
+            12_990,
+            json!({"start_month": "2026-12"}),
+        ),
+    )
+    .await;
+    for path in [
+        format!("/api/incomes/{income}"),
+        format!("/api/expenses/{recurring}"),
+    ] {
+        let (status, _) = send(&app, "DELETE", &format!("{path}?month=2027-02"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let message = "O lançamento não está ativo neste mês.";
+        assert_422(
+            &app,
+            "DELETE",
+            &format!("{path}?month=2027-03"),
+            None,
+            message,
+        )
+        .await;
+    }
+    let body =
+        json!({"name": "Salário", "amount_cents": 1, "payment": "credit", "category_id": 17});
+    let message = "O lançamento não está ativo neste mês.";
+    for path in [
+        format!("/api/incomes/{income}?month=2027-03"),
+        format!("/api/expenses/{recurring}?month=2027-03"),
+    ] {
+        assert_422(&app, "PATCH", &path, Some(body.clone()), message).await;
+    }
+    let january = month(&app, "2027-01").await;
+    assert_eq!(names(&january, "incomes"), ["Salário"]);
+    assert_eq!(names(&january, "expenses"), ["Academia"]);
+    let march = month(&app, "2027-03").await;
+    assert!(names(&march, "incomes").is_empty());
+    assert!(names(&march, "expenses").is_empty());
+}
+
+#[tokio::test]
+async fn database_error_returns_500() {
+    let pool = api::db::connect("sqlite::memory:").await.unwrap();
+    let app = api::app(pool.clone());
+    pool.close().await;
+    let (status, error) = send(&app, "GET", "/api/months/2026-12", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error["message"], "Erro interno.");
+}
+
+async fn assert_422(app: &Router, method: &str, uri: &str, body: Option<Value>, message: &str) {
+    let (status, error) = send(app, method, uri, body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {error}");
+    assert_eq!(error["message"], message);
+}
+
+#[tokio::test]
+async fn validation_returns_422() {
+    let app = test_app().await;
+    let income = |patch: Value| {
+        let mut body = salary();
+        body.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        Some(body)
+    };
+    let cases = [
+        (json!({"name": "  "}), "O nome não pode ficar vazio."),
+        (json!({"amount_cents": 0}), "O valor não pode ser zero."),
+        (
+            json!({"start_month": "2026-13"}),
+            "Mês inválido: use AAAA-MM.",
+        ),
+        (json!({"start_month": null}), "Informe o mês."),
+        (
+            json!({"end_month": "2026-11"}),
+            "O mês final não pode ser antes do inicial.",
+        ),
+        (
+            json!({"kind": "variable", "month": "2026-12", "date": "03/12/2026"}),
+            "Data inválida: use AAAA-MM-DD.",
+        ),
+    ];
+    for (patch, message) in cases {
+        assert_422(&app, "POST", "/api/incomes", income(patch), message).await;
+    }
+    let expense_cases = [
+        (
+            json!({"installments": 0}),
+            "O número de parcelas deve ser pelo menos 1.",
+        ),
+        (
+            json!({"installments": null}),
+            "O número de parcelas deve ser pelo menos 1.",
+        ),
+        (json!({"category_id": 99}), "Categoria inexistente."),
+        (json!({"amount_cents": 0}), "O valor não pode ser zero."),
+    ];
+    for (patch, message) in expense_cases {
+        let mut body = expense(
+            "installment",
+            "Pneus",
+            31_250,
+            json!({"start_month": "2026-12", "installments": 4}),
+        );
+        body.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert_422(&app, "POST", "/api/expenses", Some(body), message).await;
+    }
+    assert_422(
+        &app,
+        "GET",
+        "/api/months/dezembro",
+        None,
+        "Mês inválido: use AAAA-MM.",
+    )
+    .await;
+    assert_422(
+        &app,
+        "PUT",
+        "/api/goals/2026-1",
+        Some(json!({"savings_goal_cents": 1})),
+        "Mês inválido: use AAAA-MM.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unknown_id_returns_404() {
+    let app = test_app().await;
+    let income = json!({"name": "Salário", "amount_cents": 1});
+    let expense =
+        json!({"name": "Spotify", "amount_cents": 1, "payment": "credit", "category_id": 17});
+    let cases = [
+        ("PATCH", "/api/incomes/99?month=2026-12", Some(income)),
+        ("DELETE", "/api/incomes/99?month=2026-12", None),
+        ("PATCH", "/api/expenses/99?month=2026-12", Some(expense)),
+        ("DELETE", "/api/expenses/99?month=2026-12", None),
+    ];
+    for (method, uri, body) in cases {
+        let (status, error) = send(&app, method, uri, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(error["message"], "Lançamento não encontrado.");
+    }
+}
+
+#[tokio::test]
+async fn lists_categories() {
+    let app = test_app().await;
+    let (status, categories) = send(&app, "GET", "/api/categories", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(categories.as_array().unwrap().len(), 17);
+    assert_eq!(
+        categories[16],
+        json!({"id": 17, "emoji": "❔", "name": "Outros"})
+    );
+}
+
+#[test]
+fn openapi_json_is_up_to_date() {
+    let committed = std::fs::read_to_string("openapi.json").unwrap_or_default();
+    assert_eq!(
+        committed.trim_end(),
+        api::openapi().to_pretty_json().unwrap(),
+        "regenere com: cargo run --bin openapi > openapi.json"
+    );
+}

@@ -1,0 +1,885 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "buck-kit",
+    "description": "API do buck-kit. Valores em centavos.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/categories": {
+      "get": {
+        "operationId": "list_categories",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Category"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/expenses": {
+      "post": {
+        "operationId": "create_expense",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpenseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Expense"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/expenses/{id}": {
+      "delete": {
+        "summary": "Remove o gasto. Recorrente e estimativa: encerra no mês anterior a `month` (ou apaga, se\ncomeça nele); parcelamento apaga a compra inteira; pontual apaga direto.",
+        "operationId": "delete_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "AAAA-MM. Em série, a mudança vale deste mês em diante.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Edita o gasto. Recorrente e estimativa: vale de `month` em diante; parcelamento: a compra\ninteira; pontual: direto.",
+        "operationId": "update_expense",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "AAAA-MM. Em série, a mudança vale deste mês em diante.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpenseUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Expense"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/goals/{month}": {
+      "put": {
+        "summary": "Define a meta de poupança do mês em diante.",
+        "operationId": "put_goal",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "path",
+            "description": "AAAA-MM",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/incomes": {
+      "post": {
+        "operationId": "create_income",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncomeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Income"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/incomes/{id}": {
+      "delete": {
+        "summary": "Remove a entrada. Fixa: encerra no mês anterior a `month` (ou apaga, se começa nele).",
+        "operationId": "delete_income",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "AAAA-MM. Em série, a mudança vale deste mês em diante.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Edita a entrada. Fixa: vale de `month` em diante; variável: edita direto.",
+        "operationId": "update_income",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "AAAA-MM. Em série, a mudança vale deste mês em diante.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncomeUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Income"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/months/{month}": {
+      "get": {
+        "operationId": "get_month",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "path",
+            "description": "AAAA-MM",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonthView"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Category": {
+        "type": "object",
+        "description": "Categoria de gasto (lista fixa da migration).",
+        "required": [
+          "id",
+          "emoji",
+          "name"
+        ],
+        "properties": {
+          "emoji": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Expense": {
+        "type": "object",
+        "description": "Gasto. Recorrente e estimativa são séries; parcelamento é `start_month` + `installments`;\npontual tem `month` e `date`. Valor negativo é cashback.",
+        "required": [
+          "id",
+          "name",
+          "amount_cents",
+          "kind",
+          "payment",
+          "category_id"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "category_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2026-12-03"
+          },
+          "end_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2027-06"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "installments": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ExpenseKind"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2026-12"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          },
+          "start_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2026-12"
+          }
+        }
+      },
+      "ExpenseInMonth": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Expense"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "installment": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/InstallmentNumber"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ExpenseInput": {
+        "type": "object",
+        "description": "Gasto novo. Recorrente e estimativa pedem `start_month` (e `end_month` opcional);\nparcelamento pede `start_month` e `installments`; pontual pede `month` e `date`.",
+        "required": [
+          "name",
+          "amount_cents",
+          "kind",
+          "payment",
+          "category_id"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Negativo é cashback."
+          },
+          "category_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installments": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ExpenseKind"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          },
+          "start_month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ExpenseKind": {
+        "type": "string",
+        "enum": [
+          "recurring",
+          "installment",
+          "one_off",
+          "estimate"
+        ]
+      },
+      "ExpenseUpdate": {
+        "type": "object",
+        "description": "Edição de gasto. Campos opcionais ausentes ficam como estão: `month` e `date` no pontual,\n`start_month` e `installments` no parcelamento.",
+        "required": [
+          "name",
+          "amount_cents",
+          "payment",
+          "category_id"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "category_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installments": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/Payment"
+          },
+          "start_month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GoalInput": {
+        "type": "object",
+        "required": [
+          "savings_goal_cents"
+        ],
+        "properties": {
+          "savings_goal_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Income": {
+        "type": "object",
+        "description": "Entrada fixa (série: `start_month`..`end_month`) ou variável (`month` e `date`).",
+        "required": [
+          "id",
+          "name",
+          "amount_cents",
+          "kind"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2026-12-03"
+          },
+          "end_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2027-06"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncomeKind"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2026-12"
+          },
+          "name": {
+            "type": "string"
+          },
+          "start_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "2026-12"
+          }
+        }
+      },
+      "IncomeInput": {
+        "type": "object",
+        "description": "Entrada nova. Fixa pede `start_month` (e `end_month` opcional); variável pede `month` e `date`.",
+        "required": [
+          "name",
+          "amount_cents",
+          "kind"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncomeKind"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "start_month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "IncomeKind": {
+        "type": "string",
+        "enum": [
+          "fixed",
+          "variable"
+        ]
+      },
+      "IncomeUpdate": {
+        "type": "object",
+        "description": "Edição de entrada. Na variável, `month` e `date` ausentes ficam como estão.",
+        "required": [
+          "name",
+          "amount_cents"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "InstallmentNumber": {
+        "type": "object",
+        "description": "Parcela k de N exibida no mês.",
+        "required": [
+          "number",
+          "total"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "MonthSummary": {
+        "type": "object",
+        "required": [
+          "income_cents",
+          "savings_goal_cents",
+          "limit_cents",
+          "spent_cents",
+          "remaining_cents"
+        ],
+        "properties": {
+          "income_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Σ entradas fixas + Σ entradas variáveis do mês."
+          },
+          "limit_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Entradas − Meta de poupança."
+          },
+          "remaining_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Limite − Gasto."
+          },
+          "savings_goal_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "spent_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Σ de todos os gastos do mês, estimativas inclusive."
+          }
+        }
+      },
+      "MonthView": {
+        "type": "object",
+        "required": [
+          "month",
+          "summary",
+          "incomes",
+          "expenses"
+        ],
+        "properties": {
+          "expenses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseInMonth"
+            }
+          },
+          "incomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Income"
+            }
+          },
+          "month": {
+            "type": "string",
+            "example": "2026-12"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/MonthSummary"
+          }
+        }
+      },
+      "Payment": {
+        "type": "string",
+        "enum": [
+          "credit",
+          "debit"
+        ]
+      }
+    }
+  }
+}

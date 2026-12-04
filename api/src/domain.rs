@@ -1,0 +1,432 @@
+//! Regras puras do domínio: meses, séries e o balanço do mês (ADR 0011).
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize, Serializer};
+use sqlx::Sqlite;
+use utoipa::ToSchema;
+
+/// Um mês do calendário, guardado como número de meses desde o ano 0.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Month(i32);
+
+impl Month {
+    pub fn prev(self) -> Month {
+        Month(self.0 - 1)
+    }
+
+    pub fn next(self) -> Month {
+        Month(self.0 + 1)
+    }
+
+    /// Quantos meses `self` está depois de `earlier`.
+    pub fn months_since(self, earlier: Month) -> i32 {
+        self.0 - earlier.0
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct InvalidMonth;
+
+impl FromStr for Month {
+    type Err = InvalidMonth;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (year, month) = s.split_once('-').ok_or(InvalidMonth)?;
+        let digits = |p: &str, len: usize| p.len() == len && p.bytes().all(|b| b.is_ascii_digit());
+        if !digits(year, 4) || !digits(month, 2) {
+            return Err(InvalidMonth);
+        }
+        let (year, month): (i32, i32) = (year.parse().unwrap(), month.parse().unwrap());
+        if !(1..=12).contains(&month) {
+            return Err(InvalidMonth);
+        }
+        Ok(Month(year * 12 + month - 1))
+    }
+}
+
+impl fmt::Display for Month {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}", self.0 / 12, self.0 % 12 + 1)
+    }
+}
+
+impl Serialize for Month {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl sqlx::Type<Sqlite> for Month {
+    fn type_info() -> <Sqlite as sqlx::Database>::TypeInfo {
+        <String as sqlx::Type<Sqlite>>::type_info()
+    }
+}
+
+impl<'r> sqlx::Decode<'r, Sqlite> for Month {
+    fn decode(
+        value: <Sqlite as sqlx::Database>::ValueRef<'r>,
+    ) -> Result<Self, sqlx::error::BoxDynError> {
+        let text = <&str as sqlx::Decode<Sqlite>>::decode(value)?;
+        Ok(text.parse().map_err(|_| format!("invalid month: {text}"))?)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum IncomeKind {
+    Fixed,
+    Variable,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum ExpenseKind {
+    Recurring,
+    Installment,
+    OneOff,
+    Estimate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum Payment {
+    Credit,
+    Debit,
+}
+
+/// Categoria de gasto (lista fixa da migration).
+#[derive(Clone, Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct Category {
+    pub id: i64,
+    pub emoji: String,
+    pub name: String,
+}
+
+/// Entrada fixa (série: `start_month`..`end_month`) ou variável (`month` e `date`).
+#[derive(Clone, Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct Income {
+    pub id: i64,
+    pub name: String,
+    pub amount_cents: i64,
+    pub kind: IncomeKind,
+    #[schema(value_type = Option<String>, example = "2026-12")]
+    pub month: Option<Month>,
+    #[schema(example = "2026-12-03")]
+    pub date: Option<String>,
+    #[schema(value_type = Option<String>, example = "2026-12")]
+    pub start_month: Option<Month>,
+    #[schema(value_type = Option<String>, example = "2027-06")]
+    pub end_month: Option<Month>,
+}
+
+/// Gasto. Recorrente e estimativa são séries; parcelamento é `start_month` + `installments`;
+/// pontual tem `month` e `date`. Valor negativo é cashback.
+#[derive(Clone, Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct Expense {
+    pub id: i64,
+    pub name: String,
+    pub amount_cents: i64,
+    pub kind: ExpenseKind,
+    pub payment: Payment,
+    pub category_id: i64,
+    #[schema(value_type = Option<String>, example = "2026-12")]
+    pub month: Option<Month>,
+    #[schema(example = "2026-12-03")]
+    pub date: Option<String>,
+    #[schema(value_type = Option<String>, example = "2026-12")]
+    pub start_month: Option<Month>,
+    #[schema(value_type = Option<String>, example = "2027-06")]
+    pub end_month: Option<Month>,
+    pub installments: Option<i64>,
+}
+
+/// Parcela k de N exibida no mês.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+pub struct InstallmentNumber {
+    pub number: i64,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct ExpenseInMonth {
+    #[serde(flatten)]
+    pub expense: Expense,
+    pub installment: Option<InstallmentNumber>,
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Goal {
+    pub month: Month,
+    pub savings_goal_cents: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, ToSchema)]
+pub struct MonthSummary {
+    /// Σ entradas fixas + Σ entradas variáveis do mês.
+    pub income_cents: i64,
+    pub savings_goal_cents: i64,
+    /// Entradas − Meta de poupança.
+    pub limit_cents: i64,
+    /// Σ de todos os gastos do mês, estimativas inclusive.
+    pub spent_cents: i64,
+    /// Limite − Gasto.
+    pub remaining_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct MonthView {
+    #[schema(value_type = String, example = "2026-12")]
+    pub month: Month,
+    pub summary: MonthSummary,
+    pub incomes: Vec<Income>,
+    pub expenses: Vec<ExpenseInMonth>,
+}
+
+/// Uma série (recorrente, estimativa, entrada fixa) vale de `start` até `end`, inclusive.
+pub fn series_applies(start: Month, end: Option<Month>, month: Month) -> bool {
+    start <= month && end.is_none_or(|end| month <= end)
+}
+
+/// Número k da parcela no mês (de 1 a `total`), ou `None` fora do parcelamento.
+pub fn installment_number(start: Month, total: i64, month: Month) -> Option<i64> {
+    let k = i64::from(month.months_since(start)) + 1;
+    (1..=total).contains(&k).then_some(k)
+}
+
+pub fn income_applies(income: &Income, month: Month) -> bool {
+    match income.kind {
+        IncomeKind::Variable => income.month == Some(month),
+        IncomeKind::Fixed => income
+            .start_month
+            .is_some_and(|start| series_applies(start, income.end_month, month)),
+    }
+}
+
+/// O gasto como aparece no mês, ou `None` se ele não cai no mês.
+pub fn expense_for_month(expense: &Expense, month: Month) -> Option<ExpenseInMonth> {
+    let installment = match expense.kind {
+        ExpenseKind::OneOff => (expense.month == Some(month)).then_some(None)?,
+        ExpenseKind::Recurring | ExpenseKind::Estimate => {
+            series_applies(expense.start_month?, expense.end_month, month).then_some(None)?
+        }
+        ExpenseKind::Installment => {
+            let total = expense.installments?;
+            let number = installment_number(expense.start_month?, total, month)?;
+            Some(InstallmentNumber { number, total })
+        }
+    };
+    Some(ExpenseInMonth {
+        expense: expense.clone(),
+        installment,
+    })
+}
+
+/// Meta de poupança do mês: a última definida até ele, ou 0.
+pub fn savings_goal_for(goals: &[Goal], month: Month) -> i64 {
+    goals
+        .iter()
+        .filter(|goal| goal.month <= month)
+        .max_by_key(|goal| goal.month)
+        .map_or(0, |goal| goal.savings_goal_cents)
+}
+
+/// Balanço a partir das entradas e gastos que já caem no mês.
+pub fn summarize(
+    incomes: &[Income],
+    expenses: &[ExpenseInMonth],
+    savings_goal_cents: i64,
+) -> MonthSummary {
+    let income_cents = incomes.iter().map(|income| income.amount_cents).sum();
+    let spent_cents = expenses.iter().map(|e| e.expense.amount_cents).sum();
+    let limit_cents = income_cents - savings_goal_cents;
+    MonthSummary {
+        income_cents,
+        savings_goal_cents,
+        limit_cents,
+        spent_cents,
+        remaining_cents: limit_cents - spent_cents,
+    }
+}
+
+/// Monta a visão do mês a partir de todos os lançamentos e metas.
+pub fn month_view(
+    month: Month,
+    incomes: &[Income],
+    expenses: &[Expense],
+    goals: &[Goal],
+) -> MonthView {
+    let incomes: Vec<Income> = incomes
+        .iter()
+        .filter(|income| income_applies(income, month))
+        .cloned()
+        .collect();
+    let expenses: Vec<ExpenseInMonth> = expenses
+        .iter()
+        .filter_map(|expense| expense_for_month(expense, month))
+        .collect();
+    let summary = summarize(&incomes, &expenses, savings_goal_for(goals, month));
+    MonthView {
+        month,
+        summary,
+        incomes,
+        expenses,
+    }
+}
+
+/// O que fazer com uma série editada ou removida a partir de `at` (vale daqui pra frente).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeriesChange {
+    /// A série começa em `at` (ou depois): editar substitui, remover apaga.
+    Replace,
+    /// Encerra a série no mês dado (`at − 1`); a edição cria outra a partir de `at`.
+    EndAt(Month),
+}
+
+/// `None` quando a série já acabou antes de `at`: não há o que editar nem remover nesse mês.
+pub fn split_series_at(start: Month, end: Option<Month>, at: Month) -> Option<SeriesChange> {
+    if end.is_some_and(|end| end < at) {
+        None
+    } else if at <= start {
+        Some(SeriesChange::Replace)
+    } else {
+        Some(SeriesChange::EndAt(at.prev()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(s: &str) -> Month {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn month_parses_and_prints_yyyy_mm() {
+        assert_eq!(m("2026-12").to_string(), "2026-12");
+        assert_eq!(m("2026-12").next().to_string(), "2027-01");
+        assert_eq!(m("2027-01").prev().to_string(), "2026-12");
+        assert_eq!(m("2027-02").months_since(m("2026-12")), 2);
+        for bad in [
+            "2026-13", "2026-00", "2026-1", "26-12", "abcd-ef", "2026/12", "",
+        ] {
+            assert_eq!(bad.parse::<Month>(), Err(InvalidMonth), "{bad}");
+        }
+    }
+
+    #[test]
+    fn series_applies_within_range_only() {
+        let start = m("2026-12");
+        assert!(!series_applies(start, None, m("2026-11")));
+        assert!(series_applies(start, None, m("2026-12")));
+        assert!(series_applies(start, None, m("2030-01")));
+        let end = Some(m("2027-02"));
+        assert!(series_applies(start, end, m("2027-02")));
+        assert!(!series_applies(start, end, m("2027-03")));
+    }
+
+    #[test]
+    fn installment_number_for_month() {
+        let start = m("2026-12");
+        assert_eq!(installment_number(start, 12, m("2026-11")), None);
+        assert_eq!(installment_number(start, 12, m("2026-12")), Some(1));
+        assert_eq!(installment_number(start, 12, m("2027-02")), Some(3));
+        assert_eq!(installment_number(start, 12, m("2027-11")), Some(12));
+        assert_eq!(installment_number(start, 12, m("2027-12")), None);
+    }
+
+    fn goal(month: &str, cents: i64) -> Goal {
+        Goal {
+            month: m(month),
+            savings_goal_cents: cents,
+        }
+    }
+
+    #[test]
+    fn savings_goal_inherits_latest_definition() {
+        assert_eq!(savings_goal_for(&[], m("2026-12")), 0);
+        let goals = [goal("2027-03", 300_000), goal("2026-12", 200_000)];
+        assert_eq!(savings_goal_for(&goals, m("2026-11")), 0);
+        assert_eq!(savings_goal_for(&goals, m("2026-12")), 200_000);
+        assert_eq!(savings_goal_for(&goals, m("2027-02")), 200_000);
+        assert_eq!(savings_goal_for(&goals, m("2027-03")), 300_000);
+        assert_eq!(savings_goal_for(&goals, m("2028-01")), 300_000);
+    }
+
+    fn income(cents: i64) -> Income {
+        Income {
+            id: 1,
+            name: "Salário".into(),
+            amount_cents: cents,
+            kind: IncomeKind::Fixed,
+            month: None,
+            date: None,
+            start_month: Some(m("2026-01")),
+            end_month: None,
+        }
+    }
+
+    fn spent(kind: ExpenseKind, cents: i64) -> ExpenseInMonth {
+        ExpenseInMonth {
+            expense: Expense {
+                id: 1,
+                name: "Gasto".into(),
+                amount_cents: cents,
+                kind,
+                payment: Payment::Credit,
+                category_id: 17,
+                month: None,
+                date: None,
+                start_month: None,
+                end_month: None,
+                installments: None,
+            },
+            installment: None,
+        }
+    }
+
+    #[test]
+    fn summary_limit_and_remaining() {
+        let incomes = [income(1_000_000), income(250_000)];
+        let expenses = [
+            spent(ExpenseKind::Recurring, 100_000),
+            spent(ExpenseKind::Installment, 50_000),
+            spent(ExpenseKind::OneOff, 20_000),
+            spent(ExpenseKind::OneOff, -1_530),
+            spent(ExpenseKind::Estimate, 30_000),
+        ];
+        assert_eq!(
+            summarize(&incomes, &expenses, 300_000),
+            MonthSummary {
+                income_cents: 1_250_000,
+                savings_goal_cents: 300_000,
+                limit_cents: 950_000,
+                spent_cents: 198_470,
+                remaining_cents: 751_530,
+            }
+        );
+    }
+
+    #[test]
+    fn split_series_from_month() {
+        assert_eq!(
+            split_series_at(m("2026-12"), None, m("2026-12")),
+            Some(SeriesChange::Replace)
+        );
+        assert_eq!(
+            split_series_at(m("2026-12"), None, m("2027-02")),
+            Some(SeriesChange::EndAt(m("2027-01")))
+        );
+        let end = Some(m("2027-02"));
+        assert_eq!(
+            split_series_at(m("2026-12"), end, m("2027-02")),
+            Some(SeriesChange::EndAt(m("2027-01")))
+        );
+        assert_eq!(split_series_at(m("2026-12"), end, m("2027-03")), None);
+    }
+}
