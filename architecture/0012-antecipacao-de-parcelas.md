@@ -1,6 +1,6 @@
 # 0012. Antecipação de parcelas
 
-- **Status:** Proposto
+- **Status:** Aceito
 - **Data:** 2026-12-04
 - **Substitui:** —
 - **Substituído por:** —
