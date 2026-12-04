@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Rust
+api/target/
+
+# Web
+web/node_modules/
+web/dist/
+
+# Banco local e dados reais (nunca commitar)
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+data/
+
+# Métricas dos gates (crapper, mutator, dryer)
+.metrics/
+
+# Env / secrets
+.env
+.env.*
