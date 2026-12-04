@@ -1,0 +1,139 @@
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
+import { useEffect, useState } from "react"
+import { toast } from "sonner"
+
+import type { Api } from "@/api/client"
+import { Balance } from "@/Balance"
+import { Expenses } from "@/Expenses"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { Toaster } from "@/components/ui/sonner"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { currentMonth, monthLabel, shiftMonth } from "@/lib/utils"
+
+export default function App({ api }: { api: Api }) {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  )
+  return (
+    <QueryClientProvider client={queryClient}>
+      <Screen api={api} />
+      <Toaster theme="light" position="bottom-right" />
+    </QueryClientProvider>
+  )
+}
+
+function monthFromUrl(): string {
+  const month = new URLSearchParams(window.location.search).get("m")
+  return month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : currentMonth()
+}
+
+function Screen({ api }: { api: Api }) {
+  const [month, setMonth] = useState(monthFromUrl)
+  const view = useQuery({
+    queryKey: ["month", month],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/months/{month}", {
+        params: { path: { month } },
+      })
+      if (!data) throw new Error(`GET /api/months/${month} failed`)
+      return data
+    },
+  })
+
+  const categories = useQuery({
+    queryKey: ["categories"],
+    queryFn: async () => (await api.GET("/api/categories")).data || [],
+  })
+
+  useEffect(() => {
+    if (view.isError) toast.error(`Não foi possível carregar ${monthLabel(month)}`)
+  }, [view.isError, month])
+
+  function go(delta: number) {
+    const next = shiftMonth(month, delta)
+    window.history.replaceState(null, "", `?m=${next}`)
+    setMonth(next)
+  }
+
+  return (
+    <Tabs defaultValue="balance" className="min-h-svh gap-0">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-3 pb-4 sm:h-16 sm:flex-nowrap sm:border-b sm:border-border sm:px-8 sm:pb-0">
+        <div className="hidden font-display text-lg font-bold text-primary sm:block">buck-kit</div>
+        <div className="flex w-full items-center justify-between gap-1 sm:w-auto">
+          <Button variant="ghost" size="icon-lg" aria-label="Mês anterior" onClick={() => go(-1)}>
+            ‹
+          </Button>
+          <div className="text-center font-display text-lg font-semibold sm:w-40">
+            {monthLabel(month)}
+          </div>
+          <Button variant="ghost" size="icon-lg" aria-label="Próximo mês" onClick={() => go(1)}>
+            ›
+          </Button>
+        </div>
+        <TabsList className="mx-2 h-10 w-full border border-border bg-card sm:mx-0 sm:w-60">
+          <HeaderTab value="balance">Balanço</HeaderTab>
+          <HeaderTab value="expenses">Gastos</HeaderTab>
+        </TabsList>
+      </header>
+
+      <main className="mx-auto w-full max-w-5xl px-5 pt-2 pb-8 sm:px-8 sm:pt-8">
+        {view.data ? (
+          <>
+            <TabsContent value="balance">
+              <Balance api={api} month={month} view={view.data} />
+            </TabsContent>
+            <TabsContent value="expenses">
+              <Expenses api={api} month={month} view={view.data} categories={categories.data || []} />
+            </TabsContent>
+          </>
+        ) : (
+          <LoadingSkeleton />
+        )}
+      </main>
+    </Tabs>
+  )
+}
+
+function HeaderTab({ value, children }: { value: string; children: string }) {
+  return (
+    <TabsTrigger
+      value={value}
+      className="data-active:bg-secondary data-active:font-semibold data-active:text-primary data-active:shadow-none"
+    >
+      {children}
+    </TabsTrigger>
+  )
+}
+
+function Skel({ className }: { className: string }) {
+  return <div className={`animate-pulse rounded-md bg-secondary ${className}`} />
+}
+
+function LoadingSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Carregando" className="flex flex-col gap-8">
+      <div className="grid items-end gap-5 sm:grid-cols-[1fr_340px] sm:gap-10">
+        <div>
+          <Skel className="h-4 w-56" />
+          <Skel className="mt-3 h-[70px] w-80 max-w-full" />
+          <Skel className="mt-6 h-4 w-full rounded-full" />
+        </div>
+        <Card className="flex flex-col gap-3 p-5 ring-border">
+          <Skel className="h-4 w-full" />
+          <Skel className="h-4 w-full" />
+          <Skel className="h-4 w-full" />
+          <Skel className="h-4 w-2/3" />
+        </Card>
+      </div>
+      <div className="grid gap-6 sm:grid-cols-2">
+        {["fixed", "variable"].map((list) => (
+          <Card key={list} className="p-5 ring-border">
+            <Skel className="h-5 w-40" />
+            <Skel className="mt-4 h-4 w-full" />
+          </Card>
+        ))}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,911 @@
+import "@testing-library/jest-dom/vitest"
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import App from "./App"
+import { createApi, type Schemas } from "./api/client"
+
+// Dados de exemplo (fictícios).
+const december: Schemas["MonthView"] = {
+  month: "2026-12",
+  summary: {
+    income_cents: 1_230_000,
+    savings_goal_cents: 930_000,
+    limit_cents: 300_000,
+    spent_cents: 245_090,
+    remaining_cents: 54_910,
+  },
+  incomes: [
+    { id: 1, name: "Salário", amount_cents: 820_000, kind: "fixed", start_month: "2024-08" },
+    { id: 2, name: "13º salário", amount_cents: 410_000, kind: "variable", month: "2026-12", date: "2026-12-18" },
+  ],
+  expenses: [],
+}
+
+const emptyMonth = (month: string): Schemas["MonthView"] => ({
+  month,
+  summary: { income_cents: 0, savings_goal_cents: 0, limit_cents: 0, spent_cents: 0, remaining_cents: 0 },
+  incomes: [],
+  expenses: [],
+})
+
+const categories: Schemas["Category"][] = [
+  { id: 6, emoji: "🛒", name: "Mercado" },
+  { id: 17, emoji: "❔", name: "Outros" },
+]
+
+type Call = { method: string; path: string; search: string; body: unknown }
+type Reply = [status: number, body?: unknown]
+type Route = unknown | ((body: unknown) => Reply)
+
+/** Servidor falso: rotas "MÉTODO /caminho" → corpo (200) ou função que devolve [status, corpo]. */
+function fakeServer(routes: Record<string, Route>) {
+  const calls: Call[] = []
+  const fetchStub = async (request: Request) => {
+    const url = new URL(request.url)
+    const text = await request.text()
+    const body = text ? JSON.parse(text) : undefined
+    calls.push({ method: request.method, path: url.pathname, search: url.search, body })
+    const route = routes[`${request.method} ${url.pathname}`] ?? routes[`GET ${url.pathname}`]
+    const [status, json]: Reply =
+      typeof route === "function" ? (route as (b: unknown) => Reply)(body) : [200, route]
+    return new Response(json === undefined ? null : JSON.stringify(json), {
+      status,
+      headers: { "content-type": "application/json" },
+    })
+  }
+  return { api: createApi(fetchStub as typeof fetch), calls }
+}
+
+function renderApp(routes: Record<string, Route>) {
+  const server = fakeServer({ "GET /api/categories": categories, ...routes })
+  render(<App api={server.api} />)
+  return server
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date(2026, 11, 3, 10, 0))
+  window.history.replaceState(null, "", "/?m=2026-12")
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+describe("Balanço", () => {
+  it("mostra o balanço do mês da URL", async () => {
+    renderApp({ "GET /api/months/2026-12": december })
+
+    expect(screen.getByText("Dezembro/26")).toBeInTheDocument()
+    expect(await screen.findByText(/Ainda dá pra gastar/)).toHaveTextContent(
+      "Ainda dá pra gastar em dezembro",
+    )
+    expect(screen.getAllByText("R$ 549,10")).toHaveLength(2)
+    expect(screen.getByText("R$ 12.300,00")).toBeInTheDocument()
+    expect(screen.getByText("R$ 9.300,00")).toBeInTheDocument()
+    expect(screen.getByText("R$ 3.000,00")).toBeInTheDocument()
+    expect(screen.getByText("R$ 2.450,90")).toBeInTheDocument()
+    expect(screen.getAllByText("Salário").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("Agosto/24").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("18/12").length).toBeGreaterThan(0)
+  })
+
+  it("navega para o mês anterior", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": december,
+      "GET /api/months/2026-11": emptyMonth("2026-11"),
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getByRole("button", { name: "Mês anterior" }))
+
+    expect(screen.getByText("Novembro/26")).toBeInTheDocument()
+    expect(window.location.search).toBe("?m=2026-11")
+    expect(await screen.findByText("Nenhuma entrada fixa")).toBeInTheDocument()
+    expect(server.calls.some((c) => c.path === "/api/months/2026-11")).toBe(true)
+  })
+
+  it("lança entrada variável com mês da tela e data de hoje", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": december,
+      "POST /api/incomes": () => [201, { id: 3, name: "PLR", amount_cents: 150_000, kind: "variable" }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada variável" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    await user.type(within(dialog).getByLabelText("Nome"), "PLR")
+    await user.type(within(dialog).getByLabelText("Valor"), "1.500,00")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar entrada" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+      name: "PLR",
+      amount_cents: 150_000,
+      kind: "variable",
+      month: "2026-12",
+      date: "2026-12-03",
+    })
+  })
+
+  it("edita a meta de poupança e recalcula o limite", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": december,
+      "PUT /api/goals/2026-12": () => [204],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Editar meta de poupança" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Meta de poupança" })
+    const input = within(dialog).getByLabelText("Guardar por mês")
+    await user.clear(input)
+    await user.type(input, "10.000,00")
+    expect(within(dialog).getByText("Limite de gastos em Dezembro/26").nextSibling).toHaveTextContent(
+      "R$ 2.300,00",
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Salvar meta" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const put = server.calls.find((c) => c.method === "PUT")
+    expect(put?.path).toBe("/api/goals/2026-12")
+    expect(put?.body).toEqual({ savings_goal_cents: 1_000_000 })
+  })
+
+  it("mostra toast quando a API responde 422", async () => {
+    const user = userEvent.setup()
+    renderApp({
+      "GET /api/months/2026-12": december,
+      "POST /api/incomes": () => [422, { message: "O valor não pode ser zero." }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada fixa" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    await user.type(within(dialog).getByLabelText("Nome"), "Freela")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar entrada" }))
+
+    expect(await screen.findByText("Entrada não salva")).toBeInTheDocument()
+    expect(screen.getByText("O valor não pode ser zero.")).toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Nova entrada" })).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Nome")).toHaveValue("Freela")
+  })
+})
+
+const expense = (
+  fields: Partial<Schemas["ExpenseInMonth"]> & Pick<Schemas["ExpenseInMonth"], "kind" | "name" | "amount_cents">,
+): Schemas["ExpenseInMonth"] => ({ id: 1, payment: "credit", category_id: 17, ...fields })
+
+const withExpenses: Schemas["MonthView"] = {
+  ...december,
+  expenses: [
+    expense({ id: 10, kind: "recurring", name: "Academia", amount_cents: 12_990, category_id: 7, start_month: "2025-01" }),
+    expense({ id: 11, kind: "installment", name: "Pneus", amount_cents: 31_250, category_id: 2, start_month: "2026-11", installments: 4, installment: { number: 2, total: 4 } }),
+    expense({ id: 12, kind: "one_off", name: "Farmácia", amount_cents: 4_870, payment: "debit", month: "2026-12", date: "2026-12-02" }),
+    expense({ id: 13, kind: "one_off", name: "Cashback", amount_cents: -1_530, month: "2026-12", date: "2026-12-01" }),
+    expense({ id: 14, kind: "estimate", name: "Mercado", amount_cents: 40_000, category_id: 6, start_month: "2026-12" }),
+  ],
+}
+
+describe("Gastos", () => {
+  it("lista cada tipo de gasto na sua aba com k/N", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    let panel = screen.getByRole("tabpanel", { name: /Recorrente/ })
+    expect(within(panel).getAllByText("Academia").length).toBeGreaterThan(0)
+    expect(within(panel).queryByText("Pneus")).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
+    panel = screen.getByRole("tabpanel", { name: /Parcelamento/ })
+    expect(within(panel).getAllByText("Pneus").length).toBeGreaterThan(0)
+    expect(within(panel).getAllByText("2 de 4").length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+    panel = screen.getByRole("tabpanel", { name: /Pontual/ })
+    expect(within(panel).getAllByText("02/12").length).toBeGreaterThan(0)
+    expect(within(panel).getAllByText("−R$ 15,30").length).toBeGreaterThan(0)
+    expect(within(panel).getAllByText("R$ 33,40").length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole("tab", { name: /Estimativas/ }))
+    panel = screen.getByRole("tabpanel", { name: /Estimativas/ })
+    expect(within(panel).getByText("Previsões que já contam no gasto do mês, até você encerrar.")).toBeInTheDocument()
+    expect(within(panel).getAllByText("Mercado").length).toBeGreaterThan(0)
+    expect(screen.getAllByRole("button", { name: "+ Nova estimativa" }).length).toBeGreaterThan(0)
+  })
+
+  it("novo gasto vem com Crédito e ❔", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "POST /api/expenses": () => [201, { id: 20 }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+
+    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    expect(within(dialog).getByText("Entra em Dezembro/26.")).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Pagamento")).toHaveTextContent("Crédito")
+    expect(within(dialog).getByLabelText("Categoria")).toHaveTextContent("❔ Outros")
+    await user.type(within(dialog).getByLabelText("Nome"), "Padaria")
+    await user.type(within(dialog).getByLabelText("Valor"), "12,50")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar gasto" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+      name: "Padaria",
+      amount_cents: 1_250,
+      kind: "one_off",
+      payment: "credit",
+      category_id: 17,
+      month: "2026-12",
+      date: "2026-12-03",
+    })
+  })
+})
+
+
+describe("Edição e erros", () => {
+  const openExpenses = async (user: ReturnType<typeof userEvent.setup>, tab: RegExp) => {
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: tab }))
+  }
+
+  it("abre o mês corrente quando a URL não tem ?m=", async () => {
+    window.history.replaceState(null, "", "/")
+    const server = renderApp({ "GET /api/months/2026-12": december })
+
+    expect(screen.getByText("Dezembro/26")).toBeInTheDocument()
+    await screen.findByText(/Ainda dá pra gastar/)
+    expect(server.calls.some((c) => c.path === "/api/months/2026-12")).toBe(true)
+  })
+
+  it("navega para o próximo mês", async () => {
+    const user = userEvent.setup()
+    renderApp({
+      "GET /api/months/2026-12": december,
+      "GET /api/months/2027-01": emptyMonth("2027-01"),
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getByRole("button", { name: "Próximo mês" }))
+
+    expect(screen.getByText("Janeiro/27")).toBeInTheDocument()
+    expect(window.location.search).toBe("?m=2027-01")
+  })
+
+  it("mostra toast quando o mês não carrega", async () => {
+    renderApp({ "GET /api/months/2026-12": () => [500, { message: "Erro interno." }] })
+
+    expect(await screen.findByText("Não foi possível carregar Dezembro/26")).toBeInTheDocument()
+    expect(screen.getByLabelText("Carregando")).toBeInTheDocument()
+  })
+
+  it("mostra o toast de conexão quando a API responde 500", async () => {
+    const user = userEvent.setup()
+    renderApp({
+      "GET /api/months/2026-12": december,
+      "POST /api/incomes": () => [500, { message: "Erro interno." }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada fixa" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    await user.type(within(dialog).getByLabelText("Nome"), "Freela")
+    await user.type(within(dialog).getByLabelText("Valor"), "100")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar entrada" }))
+
+    expect(
+      await screen.findByText("Entrada não salva. Confira a conexão e tente de novo."),
+    ).toBeInTheDocument()
+    expect(screen.getByRole("dialog", { name: "Nova entrada" })).toBeInTheDocument()
+  })
+
+  it("aceita ponto como separador decimal no valor", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": december,
+      "POST /api/incomes": () => [201, { id: 3 }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada fixa" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    await user.type(within(dialog).getByLabelText("Nome"), "Freela")
+    await user.type(within(dialog).getByLabelText("Valor"), "12.50")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar entrada" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+      name: "Freela",
+      amount_cents: 1_250,
+      kind: "fixed",
+      start_month: "2026-12",
+    })
+  })
+
+  it("edita a entrada fixa a partir do mês da tela", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": december,
+      "PATCH /api/incomes/1": () => [200, december.incomes[0]],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Salário" }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar entrada" })
+    expect(dialog).toHaveTextContent("As mudanças valem de Dezembro/26 em diante.")
+    const value = within(dialog).getByLabelText("Valor")
+    expect(value).toHaveValue("8.200,00")
+    await user.clear(value)
+    await user.type(value, "8.500,00")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const patch = server.calls.find((c) => c.method === "PATCH")
+    expect(patch?.search).toBe("?month=2026-12")
+    expect(patch?.body).toEqual({ name: "Salário", amount_cents: 850_000 })
+  })
+
+  it("apaga a entrada variável pela lista do celular", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": december,
+      "DELETE /api/incomes/2": () => [204],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getByRole("button", { name: /13º salário, 18\/12/ }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar entrada" })
+    expect(dialog).toHaveTextContent("Entra em Dezembro/26.")
+    await user.click(within(dialog).getByRole("button", { name: "Apagar" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const del = server.calls.find((c) => c.method === "DELETE")
+    expect(del?.path).toBe("/api/incomes/2")
+    expect(del?.search).toBe("?month=2026-12")
+  })
+
+  it("edita um recorrente sem mandar o mês de início e encerra a série", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "PATCH /api/expenses/10": () => [200, withExpenses.expenses[0]],
+      "DELETE /api/expenses/10": () => [204],
+    })
+    await openExpenses(user, /Recorrente/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Academia" }))
+    let dialog = await screen.findByRole("dialog", { name: "Editar recorrente" })
+    expect(dialog).toHaveTextContent("As mudanças valem de Dezembro/26 em diante.")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const patch = server.calls.find((c) => c.method === "PATCH")
+    expect(patch?.search).toBe("?month=2026-12")
+    expect(patch?.body).toEqual({ name: "Academia", amount_cents: 12_990, payment: "credit", category_id: 7 })
+
+    await user.click(screen.getByRole("button", { name: "Editar Academia" }))
+    dialog = await screen.findByRole("dialog", { name: "Editar recorrente" })
+    await user.click(within(dialog).getByRole("button", { name: "Encerrar a partir de Dez/26" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const del = server.calls.find((c) => c.method === "DELETE")
+    expect(del?.path).toBe("/api/expenses/10")
+    expect(del?.search).toBe("?month=2026-12")
+  })
+
+  it("novo parcelamento mostra a parcela do mês e a última", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "POST /api/expenses": () => [201, { id: 21 }],
+    })
+    await openExpenses(user, /Parcelamento/)
+
+    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    expect(within(dialog).getByRole("tab", { name: /Parcelas/ })).toHaveAttribute("aria-selected", "true")
+    await user.type(within(dialog).getByLabelText("Nome"), "Cadeira")
+    await user.type(within(dialog).getByLabelText("Valor da parcela"), "200")
+    expect(dialog).not.toHaveTextContent("A última parcela")
+    await user.type(within(dialog).getByLabelText("Nº de parcelas"), "3")
+    expect(dialog).toHaveTextContent(
+      "Em Dezembro/26 aparece como 1 de 3. A última parcela cai em Fevereiro/27.",
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Salvar gasto" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({
+      name: "Cadeira",
+      amount_cents: 20_000,
+      kind: "installment",
+      payment: "credit",
+      category_id: 17,
+      start_month: "2026-12",
+      installments: 3,
+    })
+  })
+
+  it("edita o parcelamento inteiro e apaga a compra", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "PATCH /api/expenses/11": () => [200, withExpenses.expenses[1]],
+      "DELETE /api/expenses/11": () => [204],
+    })
+    await openExpenses(user, /Parcelamento/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Pneus" }))
+    let dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    expect(dialog).toHaveTextContent("As mudanças valem para todas as parcelas.")
+    expect(dialog).toHaveTextContent(
+      "Em Dezembro/26 aparece como 2 de 4. A última parcela cai em Fevereiro/27.",
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Salvar" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "PATCH")?.body).toEqual({
+      name: "Pneus",
+      amount_cents: 31_250,
+      payment: "credit",
+      category_id: 2,
+      start_month: "2026-11",
+      installments: 4,
+    })
+
+    await user.click(screen.getByRole("button", { name: "Editar Pneus" }))
+    dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    await user.click(within(dialog).getByRole("button", { name: "Apagar compra" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "DELETE")?.path).toBe("/api/expenses/11")
+  })
+
+  it("parcelamento que não cai no mês da tela avisa no diálogo", async () => {
+    const user = userEvent.setup()
+    const old = expense({
+      id: 30, kind: "installment", name: "Notebook", amount_cents: 50_000,
+      start_month: "2025-01", installments: 24, installment: { number: 24, total: 24 },
+    })
+    renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [old] } })
+    await openExpenses(user, /Parcelamento/)
+
+    await user.click(screen.getByRole("button", { name: /^Notebook/ }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    expect(within(dialog).getByLabelText("1ª parcela em")).toHaveTextContent("Jan/25")
+    await user.clear(within(dialog).getByLabelText("Nº de parcelas"))
+    await user.type(within(dialog).getByLabelText("Nº de parcelas"), "12")
+    expect(dialog).toHaveTextContent(
+      "Não aparece em Dezembro/26. A última parcela cai em Dezembro/25.",
+    )
+    await user.click(within(dialog).getByRole("button", { name: "Cancelar" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  })
+
+  it("edita e apaga um gasto pontual", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "PATCH /api/expenses/12": () => [200, withExpenses.expenses[2]],
+      "DELETE /api/expenses/12": () => [204],
+    })
+    await openExpenses(user, /Pontual/)
+
+    await user.click(screen.getByRole("button", { name: "Editar Farmácia" }))
+    let dialog = await screen.findByRole("dialog", { name: "Editar gasto" })
+    expect(dialog).toHaveTextContent("Entra em Dezembro/26.")
+    await user.click(within(dialog).getByRole("button", { name: "Salvar" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "PATCH")?.body).toEqual({
+      name: "Farmácia",
+      amount_cents: 4_870,
+      payment: "debit",
+      category_id: 17,
+      month: "2026-12",
+      date: "2026-12-02",
+    })
+
+    await user.click(screen.getByRole("button", { name: "Editar Farmácia" }))
+    dialog = await screen.findByRole("dialog", { name: "Editar gasto" })
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    await user.click(screen.getByRole("button", { name: /^Farmácia/ }))
+    dialog = await screen.findByRole("dialog", { name: "Editar gasto" })
+    await user.click(within(dialog).getByRole("button", { name: "Apagar" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.find((c) => c.method === "DELETE")?.path).toBe("/api/expenses/12")
+  })
+})
+
+describe("Diálogos", () => {
+  it("troca o tipo da entrada nova e mostra os campos do tipo", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada fixa" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    expect(within(dialog).getByLabelText("Começa em")).toHaveTextContent("Dez/26")
+    expect(within(dialog).queryByLabelText("Data")).not.toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole("tab", { name: "Variável" }))
+    expect(within(dialog).getByLabelText("Data")).toHaveValue("2026-12-03")
+    expect(within(dialog).getByLabelText("Mês")).toHaveTextContent("Dez/26")
+    expect(within(dialog).queryByLabelText("Começa em")).not.toBeInTheDocument()
+  })
+
+  it("fecha a meta de poupança com Esc sem salvar", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Editar meta de poupança" })[0])
+    await screen.findByRole("dialog", { name: "Meta de poupança" })
+    await user.keyboard("{Escape}")
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(server.calls.some((c) => c.method === "PUT")).toBe(false)
+  })
+})
+
+describe("Valores e totais", () => {
+  it("manda valor negativo (cashback) e 0 quando o valor não é número", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "POST /api/expenses": () => [201, { id: 22 }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+
+    for (const typed of ["-15,30", "abc"]) {
+      await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+      const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+      await user.type(within(dialog).getByLabelText("Nome"), "Cashback")
+      await user.type(within(dialog).getByLabelText("Valor"), typed)
+      await user.click(within(dialog).getByRole("button", { name: "Salvar gasto" }))
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    }
+
+    const posts = server.calls.filter((c) => c.method === "POST")
+    expect(posts.map((c) => (c.body as { amount_cents: number }).amount_cents)).toEqual([-1_530, 0])
+  })
+
+  it("mostra o total de cada tipo na legenda, zerado quando não há gasto", async () => {
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    for (const label of ["Recorrente", "Parcelas", "Pontual", "Estimativas"]) {
+      expect(screen.getByText(`${label} R$ 0,00`)).toBeInTheDocument()
+    }
+  })
+
+  it("soma o rodapé da tabela com o cashback descontado", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+
+    const footer = screen.getByText("Total pontual").closest("tr") as HTMLElement
+    expect(within(footer).getByText("R$ 33,40")).toBeInTheDocument()
+  })
+
+  it("parcelamento antigo mostra a parcela do mês no diálogo", async () => {
+    const user = userEvent.setup()
+    const old = expense({
+      id: 30, kind: "installment", name: "Notebook", amount_cents: 50_000,
+      start_month: "2025-01", installments: 24, installment: { number: 24, total: 24 },
+    })
+    renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [old] } })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: /Parcelamento/ }))
+
+    await user.click(screen.getByRole("button", { name: "Editar Notebook" }))
+    const dialog = await screen.findByRole("dialog", { name: "Editar parcelamento" })
+    expect(dialog).toHaveTextContent(
+      "Em Dezembro/26 aparece como 24 de 24. A última parcela cai em Dezembro/26.",
+    )
+  })
+
+  it("o mês do lançamento oferece 12 meses para trás e 12 para frente", async () => {
+    Element.prototype.hasPointerCapture ??= () => false
+    Element.prototype.scrollIntoView ??= () => {}
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada fixa" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    await user.click(within(dialog).getByLabelText("Começa em"))
+    const options = (await screen.findAllByRole("option")).map((option) => option.textContent)
+
+    expect(options).toHaveLength(25)
+    expect(options[0]).toBe("Dez/25")
+    expect(options[24]).toBe("Dez/27")
+  })
+})
+
+describe("Contrato visual do mockup", () => {
+  const view = (fields: Partial<Schemas["MonthView"]>, summary: Partial<Schemas["MonthSummary"]> = {}) => ({
+    ...emptyMonth("2026-12"),
+    ...fields,
+    summary: { ...emptyMonth("2026-12").summary, ...summary },
+  })
+  const goTo = async (user: ReturnType<typeof userEvent.setup>, tab: RegExp) => {
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: tab }))
+    return screen.getByRole("tabpanel", { name: tab })
+  }
+  const pickOption = async (user: ReturnType<typeof userEvent.setup>, trigger: HTMLElement, name: string) => {
+    Element.prototype.hasPointerCapture ??= () => false
+    Element.prototype.scrollIntoView ??= () => {}
+    await user.click(trigger)
+    await user.click(await screen.findByRole("option", { name }))
+  }
+
+  it("mês vazio mostra o cartão apagado e o convite para lançar o salário", async () => {
+    renderApp({ "GET /api/months/2026-12": emptyMonth("2026-12") })
+
+    expect(await screen.findByText(/Sem entradas nem meta neste mês/)).toBeInTheDocument()
+    expect(screen.getByText("R$ 0,00")).toHaveClass("text-muted-foreground/50")
+    expect(screen.queryByText("Entradas")).not.toBeInTheDocument()
+  })
+
+  it("mês só com meta ou só com gasto não é vazio", async () => {
+    const goalOnly = view({}, { savings_goal_cents: 100_000, limit_cents: -100_000, remaining_cents: -100_000 })
+    const expenseOnly = view(
+      { expenses: [expense({ id: 40, kind: "one_off", name: "Pão", amount_cents: 1_000, month: "2026-12", date: "2026-12-01" })] },
+      { spent_cents: 1_000, remaining_cents: -1_000 },
+    )
+    for (const month of [goalOnly, expenseOnly]) {
+      renderApp({ "GET /api/months/2026-12": month })
+      expect(await screen.findByText("− Meta de poupança")).toBeInTheDocument()
+      expect(screen.queryByText(/Sem entradas nem meta/)).not.toBeInTheDocument()
+      cleanup()
+    }
+  })
+
+  it("conta do mês destaca as linhas de total e o Restante não fica apagado", async () => {
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    expect(screen.getByText("Limite").parentElement).toHaveClass("border-t")
+    expect(screen.getByText("Entradas").parentElement).not.toHaveClass("border-t")
+    expect(screen.getAllByText("R$ 549,10")[0]).not.toHaveClass("text-muted-foreground/50")
+  })
+
+  it("diálogos não têm o X de fechar", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Editar meta de poupança" })[0])
+    let dialog = await screen.findByRole("dialog", { name: "Meta de poupança" })
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Cancelar" }))
+
+    await user.click(screen.getByRole("button", { name: "Editar Salário" }))
+    dialog = await screen.findByRole("dialog", { name: "Editar entrada" })
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument()
+  })
+
+  it("?m= inválido abre o mês corrente", async () => {
+    window.history.replaceState(null, "", "/?m=2026-13")
+    renderApp({ "GET /api/months/2026-12": december })
+
+    expect(screen.getByText("Dezembro/26")).toBeInTheDocument()
+    await screen.findByText(/Ainda dá pra gastar/)
+  })
+
+  it("mostra o emoji da categoria, ou ❔ quando ela não existe", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    let panel = await goTo(user, /Estimativas/)
+    expect(within(panel).getAllByText("🛒").length).toBeGreaterThan(0)
+    panel = await goTo(user, /Recorrente/)
+    expect(within(panel).getAllByText("❔").length).toBeGreaterThan(0)
+  })
+
+  it("lista do celular mostra o total e o detalhe de cada tipo", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    let panel = await goTo(user, /Recorrente/)
+    expect(within(panel).getByText("Recorrente no mês")).toBeInTheDocument()
+    expect(within(panel).getByText("desde Janeiro/25, crédito")).toBeInTheDocument()
+    panel = await goTo(user, /Parcelamento/)
+    expect(within(panel).getByText("Parcelas no mês")).toBeInTheDocument()
+    expect(within(panel).getByText("2 de 4, crédito")).toBeInTheDocument()
+    panel = await goTo(user, /Pontual/)
+    expect(within(panel).getByText("02/12, débito")).toBeInTheDocument()
+    panel = await goTo(user, /Estimativas/)
+    expect(within(panel).getByText("Estimativas no mês")).toBeInTheDocument()
+    expect(within(panel).getAllByRole("list")[0].closest("[data-slot=card]")).toHaveClass("border-dashed")
+    panel = await goTo(user, /Recorrente/)
+    expect(within(panel).getAllByRole("list")[0].closest("[data-slot=card]")).not.toHaveClass("border-dashed")
+  })
+
+  it("pagamento em texto simples, valor negativo em verde", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const panel = await goTo(user, /Pontual/)
+    const row = within(panel).getByText("Farmácia", { selector: "td" }).closest("tr") as HTMLElement
+    expect(within(row).getByText("Débito")).not.toHaveClass("text-muted-foreground")
+    expect(within(row).getByText("02/12")).toHaveClass("text-muted-foreground")
+    expect(within(row).getByText("R$ 48,70")).not.toHaveClass("text-positive")
+    expect(within(panel).getAllByText("−R$ 15,30")[0]).toHaveClass("text-positive")
+  })
+
+  it("trilha de parcelas pinta as vencidas e afina com mais de 6", async () => {
+    const user = userEvent.setup()
+    const six = expense({
+      id: 31, kind: "installment", name: "Sofá", amount_cents: 10_000,
+      start_month: "2026-12", installments: 6, installment: { number: 1, total: 6 },
+    })
+    const seven = expense({
+      id: 32, kind: "installment", name: "TV", amount_cents: 10_000,
+      start_month: "2026-12", installments: 7, installment: { number: 1, total: 7 },
+    })
+    renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [...withExpenses.expenses, six, seven] } })
+    await screen.findByText(/Ainda dá pra gastar/)
+    const panel = await goTo(user, /Parcelamento/)
+
+    const squares = (name: string) =>
+      Array.from(
+        (within(panel).getByText(name, { selector: "td" }).closest("tr") as HTMLElement).querySelectorAll("i"),
+      )
+    const pneus = squares("Pneus")
+    expect(pneus.map((square) => square.classList.contains("bg-par"))).toEqual([true, true, false, false])
+    expect(pneus[0]).toHaveClass("w-3")
+    expect(squares("Sofá")[0]).toHaveClass("w-3")
+    expect(squares("TV")[0]).toHaveClass("w-1.5")
+  })
+
+  it("régua: cada tipo na proporção do limite, sem fatia para tipo zerado", async () => {
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const ruler = screen.getAllByRole("img", { name: "Régua do limite" })[0]
+    const widths = Array.from(ruler.querySelectorAll("span")).map((slice) => [slice.dataset.kind, slice.style.width])
+    expect(widths).toEqual([
+      ["recurring", `${(12_990 / 300_000) * 100}%`],
+      ["installment", `${(31_250 / 300_000) * 100}%`],
+      ["one_off", `${(3_340 / 300_000) * 100}%`],
+      ["estimate", `${(40_000 / 300_000) * 100}%`],
+    ])
+    cleanup()
+
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+    expect(screen.getAllByRole("img", { name: "Régua do limite" })[0].querySelectorAll("span")).toHaveLength(0)
+  })
+
+  it("régua: gasto acima do limite divide pelo gasto, ignorando tipo só com cashback", async () => {
+    const over = view(
+      {
+        expenses: [
+          expense({ id: 50, kind: "recurring", name: "Aluguel", amount_cents: 6_000, start_month: "2026-12" }),
+          expense({ id: 51, kind: "installment", name: "Bala", amount_cents: 1, start_month: "2026-12", installments: 1, installment: { number: 1, total: 1 } }),
+          expense({ id: 52, kind: "one_off", name: "Cashback", amount_cents: -500, month: "2026-12", date: "2026-12-01" }),
+          expense({ id: 53, kind: "estimate", name: "Mercado", amount_cents: 6_000, start_month: "2026-12" }),
+        ],
+      },
+      { income_cents: 10_000, limit_cents: 10_000, spent_cents: 11_501, remaining_cents: -1_501 },
+    )
+    renderApp({ "GET /api/months/2026-12": over })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const ruler = screen.getAllByRole("img", { name: "Régua do limite" })[0]
+    const widths = Array.from(ruler.querySelectorAll("span")).map((slice) => [slice.dataset.kind, slice.style.width])
+    expect(widths).toEqual([
+      ["recurring", `${(6_000 / 12_001) * 100}%`],
+      ["installment", `${(1 / 12_001) * 100}%`],
+      ["estimate", `${(6_000 / 12_001) * 100}%`],
+    ])
+  })
+
+  it("bolinha hachurada com contorno só na estimativa", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+
+    expect(screen.getByRole("tab", { name: /Estimativas/ }).querySelector("i")).toHaveClass("outline-est")
+    expect(screen.getByRole("tab", { name: /Recorrente/ }).querySelector("i")).not.toHaveClass("outline-est")
+  })
+
+  it("abas de tipo do diálogo: bolinhas só no gasto; entrada fixa sem pagamento", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    await user.click(screen.getAllByRole("button", { name: "Adicionar entrada fixa" })[0])
+    let dialog = await screen.findByRole("dialog", { name: "Nova entrada" })
+    expect(within(dialog).getByRole("tab", { name: "Fixa" }).querySelector("i")).toBeNull()
+    expect(within(dialog).queryByLabelText("Pagamento")).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Cancelar" }))
+
+    await goTo(user, /Recorrente/)
+    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    expect(within(dialog).getByRole("tab", { name: /Recorrente/ }).querySelector("i")).not.toBeNull()
+    expect(within(dialog).getByLabelText("Começa em")).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Pagamento")).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Cancelar" }))
+
+    await user.click(screen.getByRole("button", { name: "Editar Academia" }))
+    dialog = await screen.findByRole("dialog", { name: "Editar recorrente" })
+    expect(within(dialog).getByLabelText("Pagamento")).toBeInTheDocument()
+    expect(within(dialog).getByLabelText("Categoria")).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText("Começa em")).not.toBeInTheDocument()
+  })
+
+  it("parcelamento: 1x, começo no mês seguinte e N vazio", async () => {
+    const user = userEvent.setup()
+    const server = renderApp({
+      "GET /api/months/2026-12": withExpenses,
+      "POST /api/expenses": () => [422, { message: "O número de parcelas deve ser pelo menos 1." }],
+    })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await goTo(user, /Parcelamento/)
+
+    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    await user.type(within(dialog).getByLabelText("Nome"), "Fone")
+    await user.type(within(dialog).getByLabelText("Valor da parcela"), "90")
+    await user.type(within(dialog).getByLabelText("Nº de parcelas"), "1")
+    expect(dialog).toHaveTextContent("Em Dezembro/26 aparece como 1 de 1. A última parcela cai em Dezembro/26.")
+
+    await pickOption(user, within(dialog).getByLabelText("1ª parcela em"), "Jan/27")
+    expect(dialog).toHaveTextContent("Não aparece em Dezembro/26. A última parcela cai em Janeiro/27.")
+
+    await user.clear(within(dialog).getByLabelText("Nº de parcelas"))
+    await user.click(within(dialog).getByRole("button", { name: "Salvar gasto" }))
+    expect(await screen.findByText("O número de parcelas deve ser pelo menos 1.")).toBeInTheDocument()
+    expect(server.calls.find((c) => c.method === "POST")?.body).toMatchObject({
+      start_month: "2027-01",
+      installments: 0,
+    })
+  })
+
+  it("gasto pontual novo diz o mês escolhido no seletor", async () => {
+    const user = userEvent.setup()
+    renderApp({ "GET /api/months/2026-12": withExpenses })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await goTo(user, /Pontual/)
+
+    await user.click(screen.getAllByRole("button", { name: "+ Novo gasto" })[0])
+    const dialog = await screen.findByRole("dialog", { name: "Novo gasto" })
+    await pickOption(user, within(dialog).getByLabelText("Mês"), "Jan/27")
+    expect(within(dialog).getByText("Entra em Janeiro/27.")).toBeInTheDocument()
+  })
+})
+
+describe("Cor do valor", () => {
+  it("só valor negativo fica verde; zero não", async () => {
+    const user = userEvent.setup()
+    const zero = expense({ id: 60, kind: "one_off", name: "Brinde", amount_cents: 0, month: "2026-12", date: "2026-12-01" })
+    renderApp({ "GET /api/months/2026-12": { ...withExpenses, expenses: [...withExpenses.expenses, zero] } })
+    await screen.findByText(/Ainda dá pra gastar/)
+    await user.click(screen.getByRole("tab", { name: "Gastos" }))
+    await user.click(screen.getByRole("tab", { name: /Pontual/ }))
+
+    const row = screen.getByText("Brinde", { selector: "td" }).closest("tr") as HTMLElement
+    expect(within(row).getByText("R$ 0,00")).not.toHaveClass("text-positive")
+  })
+})

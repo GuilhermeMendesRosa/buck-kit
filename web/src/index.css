@@ -1,0 +1,102 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+
+/* Só tema claro (ADR 0010, mockup aprovado): nada aplica .dark, então os `dark:` dos
+   componentes do shadcn nunca valem, nem com o sistema em modo escuro. */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-display);
+    --font-display: 'Bricolage Grotesque Variable', ui-sans-serif, sans-serif;
+    --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --color-positive: var(--positive);
+    --color-rec: var(--rec);
+    --color-par: var(--par);
+    --color-pon: var(--pon);
+    --color-est: var(--est);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+    --background: #FAF7FC;
+    --foreground: #2B2133;
+    --card: #FFFFFF;
+    --card-foreground: #2B2133;
+    --popover: #FFFFFF;
+    --popover-foreground: #2B2133;
+    --primary: #7738B2;
+    --primary-foreground: #FFFFFF;
+    --secondary: #F1E9F7;
+    --secondary-foreground: #2B2133;
+    --muted: #F1E9F7;
+    --muted-foreground: #76697F;
+    --accent: #F1E9F7;
+    --accent-foreground: #2B2133;
+    --destructive: #C23B3B;
+    --border: #E6DCEE;
+    --input: #D8CAE4;
+    --ring: #A64CC3;
+    --radius: 0.75rem;
+
+    --positive: #23845A;
+    --gradient-brand: linear-gradient(115deg, #6A2FA8 0%, #A64CC3 55%, #D67CC9 100%);
+    --rec: #7738B2;
+    --par: #D16BC4;
+    --pon: #F0905F;
+    --est: #9C8FA8;
+    --est-hatch: repeating-linear-gradient(-45deg, var(--est) 0 3px, transparent 3px 6px);
+}
+
+@utility font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+}
+
+@utility bg-brand {
+    background: var(--gradient-brand);
+}
+
+@utility bg-est-hatch {
+    background: var(--est-hatch);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
