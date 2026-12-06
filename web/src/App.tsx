@@ -179,7 +179,7 @@ function HeaderTab({ value, icon: Icon, children }: { value: string; icon?: Luci
     return (
       <TabsTrigger
         value={value}
-        className="h-16 flex-col gap-1 text-sm font-medium text-muted-foreground data-active:bg-transparent data-active:text-primary data-active:shadow-none"
+        className="h-16 flex-col gap-1 border-0 text-sm font-medium text-muted-foreground outline-none [-webkit-tap-highlight-color:transparent] hover:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none data-active:bg-transparent! data-active:text-primary data-active:shadow-none! data-active:hover:text-primary"
       >
         <span className="rounded-full px-5 py-1 [[data-state=active]_&]:bg-secondary">
           <Icon aria-hidden className="size-6" />
