@@ -220,7 +220,7 @@ export function Expenses({ api, month, view, categories, unified }: ExpensesProp
       )}
 
       <Button
-        className="fixed right-5 bottom-[calc(5rem+env(safe-area-inset-bottom))] h-12 rounded-full px-5 shadow-[0_10px_24px_-6px_rgb(119_56_178/0.45)] sm:hidden"
+        className="fixed right-5 bottom-[calc(6rem+env(safe-area-inset-bottom))] h-14 rounded-full px-5 text-base shadow-[0_10px_24px_-6px_rgb(119_56_178/0.45)] sm:hidden"
         onClick={() => add("one_off")}
       >
         + Novo gasto
@@ -520,13 +520,13 @@ function MobileList({
       <ul className="divide-y divide-border/60">
         {items.map((item) => (
           <li key={item.id}>
-            <button type="button" className="flex w-full items-center gap-3 p-3 text-left" onClick={() => onEdit(item)}>
+            <button type="button" className="flex w-full items-center gap-3 px-4 py-3.5 text-left" onClick={() => onEdit(item)}>
               <span aria-hidden>{emoji(item.category_id)}</span>
               <span className="flex-1">
-                <span className="block text-sm">{item.name}</span>
-                <span className="block text-xs text-muted-foreground">{mobileDetail(item)}</span>
+                <span className="block text-base">{item.name}</span>
+                <span className="block text-sm text-muted-foreground">{mobileDetail(item)}</span>
               </span>
-              <Money cents={monthCents(item)} className="text-sm" />
+              <Money cents={monthCents(item)} className="text-base" />
             </button>
           </li>
         ))}

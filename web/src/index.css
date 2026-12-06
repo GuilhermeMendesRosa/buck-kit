@@ -98,5 +98,11 @@
   }
   html {
     @apply font-sans;
+    font-size: 112.5%;
+  }
+  @media (min-width: 640px) {
+    html {
+      font-size: 100%;
+    }
   }
 }

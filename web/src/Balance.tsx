@@ -89,7 +89,7 @@ export function Balance({ api, month, view, compact }: BalanceProps) {
             </div>
             <div
               className={cn(
-                "mt-1 font-display text-5xl leading-none font-bold tabular-nums sm:mt-2",
+                "mt-1 font-display text-4xl leading-none font-bold tabular-nums sm:mt-2 sm:text-5xl",
                 layout.hero,
                 empty && "text-muted-foreground/50",
               )}

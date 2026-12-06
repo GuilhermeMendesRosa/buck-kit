@@ -1,4 +1,5 @@
 import { keepPreviousData, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
+import { ChartPie, type LucideIcon, Receipt, Scale } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
@@ -56,6 +57,8 @@ const WIDE_TABS = [
   ["analysis", "Análise"],
 ] as const
 
+const TAB_ICONS: Record<string, LucideIcon> = { balance: Scale, expenses: Receipt, analysis: ChartPie }
+
 /** Na tela larga, Balanço e Gastos viram a aba Mês; na estreita, Mês volta a ser Balanço. */
 function fitTab(tab: string, wide: boolean): string {
   if (wide) return tab === "balance" || tab === "expenses" ? "month" : tab
@@ -98,7 +101,7 @@ function Screen({ api }: { api: Api }) {
 
   return (
     <Tabs value={tab} onValueChange={setTab} className="min-h-svh gap-0">
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-3 pb-4 sm:h-16 sm:flex-nowrap sm:border-b sm:border-border sm:px-8 sm:pb-0">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-3 pt-[env(safe-area-inset-top)] pb-4 sm:h-16 sm:flex-nowrap sm:border-b sm:border-border sm:px-8 sm:pb-0">
         <div className="hidden items-center gap-2 font-display text-lg font-bold text-primary sm:flex">
           <img src="/apple-touch-icon.png?v=1" alt="" className="size-8 rounded-[22%]" />
           buck-kit
@@ -119,12 +122,12 @@ function Screen({ api }: { api: Api }) {
 
       <nav
         aria-label="Navegação"
-        className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-card px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:hidden"
+        className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-card/95 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden"
       >
-        <NavTabs tabs={tabs} className="w-full group-data-horizontal/tabs:h-14 *:text-base" />
+        <NavTabs tabs={tabs} bar className="w-full bg-transparent p-0 group-data-horizontal/tabs:h-16" />
       </nav>
 
-      <main className={cn("mx-auto w-full px-5 pt-2 pb-24 sm:px-8 sm:pt-8 sm:pb-8", wide ? "max-w-7xl" : "max-w-5xl")}>
+      <main className={cn("mx-auto w-full px-5 pt-2 pb-[calc(9rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-8 sm:pb-8", wide ? "max-w-7xl" : "max-w-5xl")}>
         {view.data ? (
           <>
             {wide && (
@@ -151,11 +154,19 @@ function Screen({ api }: { api: Api }) {
   )
 }
 
-function NavTabs({ tabs, className }: { tabs: typeof TABS | typeof WIDE_TABS; className: string }) {
+function NavTabs({
+  tabs,
+  className,
+  bar = false,
+}: {
+  tabs: typeof TABS | typeof WIDE_TABS
+  className: string
+  bar?: boolean
+}) {
   return (
-    <TabsList className={`border border-border bg-card ${className}`}>
+    <TabsList className={bar ? className : `border border-border bg-card ${className}`}>
       {tabs.map(([value, label]) => (
-        <HeaderTab key={value} value={value}>
+        <HeaderTab key={value} value={value} icon={bar ? TAB_ICONS[value] : undefined}>
           {label}
         </HeaderTab>
       ))}
@@ -163,7 +174,20 @@ function NavTabs({ tabs, className }: { tabs: typeof TABS | typeof WIDE_TABS; cl
   )
 }
 
-function HeaderTab({ value, children }: { value: string; children: string }) {
+function HeaderTab({ value, icon: Icon, children }: { value: string; icon?: LucideIcon; children: string }) {
+  if (Icon) {
+    return (
+      <TabsTrigger
+        value={value}
+        className="h-16 flex-col gap-1 text-sm font-medium text-muted-foreground data-active:bg-transparent data-active:text-primary data-active:shadow-none"
+      >
+        <span className="rounded-full px-5 py-1 [[data-state=active]_&]:bg-secondary">
+          <Icon aria-hidden className="size-6" />
+        </span>
+        {children}
+      </TabsTrigger>
+    )
+  }
   return (
     <TabsTrigger
       value={value}

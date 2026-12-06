@@ -1411,6 +1411,16 @@ describe("Contrato visual do mockup", () => {
     await pickOption(user, within(dialog).getByLabelText("Mês"), "Jan/27")
     expect(within(dialog).getByText("Entra em Janeiro/27.")).toBeInTheDocument()
   })
+
+  it("o rodapé do celular mostra ícone e rótulo; as abas do cabeçalho, só o rótulo", async () => {
+    renderApp({ "GET /api/months/2026-12": december })
+    await screen.findByText(/Ainda dá pra gastar/)
+
+    const barTabs = within(screen.getByRole("navigation", { name: "Navegação" })).getAllByRole("tab")
+    expect(barTabs.map((tab) => tab.querySelector("svg") !== null)).toEqual([true, true, true])
+    const headerTabs = within(screen.getByRole("banner")).getAllByRole("tab")
+    expect(headerTabs.map((tab) => tab.querySelector("svg") !== null)).toEqual([false, false, false])
+  })
 })
 
 describe("Cor do valor", () => {
