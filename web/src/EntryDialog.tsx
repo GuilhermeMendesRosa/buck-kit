@@ -60,7 +60,7 @@ export function EntryDialog(props: EntryDialogProps) {
   return (
     <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
       {target && (
-        <DialogContent className="gap-5 p-6 sm:max-w-md" showCloseButton={false}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] gap-5 overflow-y-auto p-6 sm:max-w-md" showCloseButton={false}>
           <EntryForm {...props} target={target} />
         </DialogContent>
       )}
@@ -260,7 +260,7 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
     date: (
       <Field key="date" label="Data">
         {(id) => (
-          <Input id={id} type="date" className="h-10" value={form.date} onChange={(e) => set({ date: e.target.value })} />
+          <Input id={id} type="date" className="h-10 appearance-none text-left [&::-webkit-date-and-time-value]:text-left" value={form.date} onChange={(e) => set({ date: e.target.value })} />
         )}
       </Field>
     ),
@@ -568,7 +568,12 @@ function PlannedCheckbox({
 function FieldRow({ children }: { children: ReactNode[] }) {
   if (children.length === 0) return null
   return (
-    <div className={cn("grid gap-3", ["", "grid-cols-1", "grid-cols-2", "grid-cols-3"][children.length])}>
+    <div
+      className={cn(
+        "grid gap-3",
+        ["", "grid-cols-1", "grid-cols-2", "grid-cols-2 *:last:col-span-2 sm:grid-cols-3 sm:*:last:col-span-1"][children.length],
+      )}
+    >
       {children}
     </div>
   )
@@ -578,7 +583,7 @@ function FieldRow({ children }: { children: ReactNode[] }) {
 function KindTabs({ isExpense, value, onChange }: { isExpense: boolean; value: Kind; onChange: (kind: Kind) => void }) {
   return (
     <Tabs value={value} onValueChange={(kind) => onChange(kind as Kind)}>
-      <TabsList className="h-10 w-full border border-border bg-card">
+      <TabsList className="grid w-full grid-cols-2 border border-border bg-card group-data-horizontal/tabs:h-auto sm:flex sm:group-data-horizontal/tabs:h-10">
         {(isExpense ? EXPENSE_TABS : INCOME_TABS).map(([kind, label]) => (
           <KindTab key={kind} value={kind}>
             {isExpense && <KindDot kind={kind as ExpenseKind} />}
@@ -594,7 +599,7 @@ function KindTab({ value, children }: { value: string; children: ReactNode }) {
   return (
     <TabsTrigger
       value={value}
-      className="px-1.5 text-xs data-active:bg-secondary data-active:font-semibold data-active:text-primary data-active:shadow-none sm:text-sm"
+      className="h-9 px-1.5 text-sm data-active:bg-secondary data-active:font-semibold data-active:text-primary data-active:shadow-none sm:h-[calc(100%-1px)]"
     >
       {children}
     </TabsTrigger>
@@ -605,7 +610,7 @@ function KindTab({ value, children }: { value: string; children: ReactNode }) {
 export function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId()
   return (
-    <div className="grid gap-2">
+    <div className="grid min-w-0 gap-2">
       <Label htmlFor={id} className="text-muted-foreground">
         {label}
       </Label>

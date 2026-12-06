@@ -355,7 +355,7 @@ function GoalDialog({ api, month, summary, open, onClose }: GoalDialogProps) {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       {open && (
-        <DialogContent className="gap-5 p-6 sm:max-w-md" showCloseButton={false}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] gap-5 overflow-y-auto p-6 sm:max-w-md" showCloseButton={false}>
           <GoalForm api={api} month={month} summary={summary} onClose={onClose} />
         </DialogContent>
       )}
