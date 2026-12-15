@@ -43,3 +43,4 @@ O objetivo é que qualquer pessoa — ou agente de IA — entenda **por que** o 
 | [0016](0016-formato-da-importacao-do-notion.md) | Formato da importação do Notion | Proposto | 2026-12-04 |
 | [0017](0017-graficos-com-shadcn-chart.md) | Gráficos com o chart do shadcn e a aba Análise | Proposto | 2026-12-04 |
 | [0018](0018-mcp-com-tools-geradas-do-openapi.md) | MCP com tools geradas do OpenAPI, schema e query read-only | Proposto | 2026-12-04 |
+| [0019](0019-tema-escuro.md) | Tema escuro com next-themes | Aceito | 2026-12-15 |

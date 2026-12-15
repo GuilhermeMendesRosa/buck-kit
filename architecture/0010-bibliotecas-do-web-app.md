@@ -3,7 +3,7 @@
 - **Status:** Proposto
 - **Data:** 2026-12-03
 - **Substitui:** —
-- **Substituído por:** —
+- **Substituído por:** 0019 (só o item Tema)
 
 ## Contexto
 
@@ -16,7 +16,7 @@ O [ADR 0002](0002-web-app-pwa-com-react-e-vite.md) deixou roteador, estado e for
 - **Inputs controlados** com os componentes do shadcn (Dialog, Input, Select, Tabs, Table, Card, Button, Label). Sem react-hook-form nem zod.
 - **Sonner** (componente `sonner` do shadcn) para os toasts de erro.
 - **Fontes por `@fontsource`**, empacotadas no build e sem Google Fonts em runtime: Bricolage Grotesque (variável) para títulos e números grandes, IBM Plex Sans para o corpo.
-- **Tema só claro**, com as variáveis do shadcn em `web/src/index.css`. Sem dark mode.
+- **Tema só claro**, com as variáveis do shadcn em `web/src/index.css`. Sem dark mode. (Substituído pelo [ADR 0019](0019-tema-escuro.md): claro e escuro.)
 
 ## Alternativas consideradas
 

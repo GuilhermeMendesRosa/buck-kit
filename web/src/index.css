@@ -6,8 +6,7 @@
 @import "@fontsource/ibm-plex-sans/500.css";
 @import "@fontsource/ibm-plex-sans/600.css";
 
-/* Só tema claro (ADR 0010, mockup aprovado): nada aplica .dark, então os `dark:` dos
-   componentes do shadcn nunca valem, nem com o sistema em modo escuro. */
+/* Claro e escuro (ADR 0019): o next-themes põe .dark no <html>. */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -37,6 +36,9 @@
     --color-par: var(--par);
     --color-pon: var(--pon);
     --color-est: var(--est);
+    --color-surface-2: var(--surface-2);
+    --color-track: var(--track);
+    --color-primary-soft: var(--primary-soft);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -67,6 +69,9 @@
     --ring: #A64CC3;
     --radius: 0.75rem;
 
+    --surface-2: #F3ECF8;
+    --primary-soft: #F1E9F7;
+    --track: #EEE5F5;
     --positive: #23845A;
     --gradient-brand: linear-gradient(115deg, #6A2FA8 0%, #A64CC3 55%, #D67CC9 100%);
     --rec: #7738B2;
@@ -74,6 +79,46 @@
     --pon: #F0905F;
     --est: #9C8FA8;
     --est-hatch: repeating-linear-gradient(-45deg, var(--est) 0 3px, transparent 3px 6px);
+    --shadow: 0 1px 2px rgb(43 33 51 / .06), 0 8px 24px -12px rgb(43 33 51 / .18);
+    --hero-shadow: 0 14px 30px -18px rgb(106 47 168 / .7);
+    --glass-shadow: 0 12px 32px -14px rgb(23 14 30 / .35), inset 0 1px 0 rgb(255 255 255 / .55);
+    --ease-out: cubic-bezier(.2, .8, .2, 1);
+    color-scheme: light;
+}
+
+/* Validadas contra a superfície escura no protótipo (lightness, CVD e contraste). */
+.dark {
+    --background: #141017;
+    --foreground: #EDE6F2;
+    --card: #1D1722;
+    --card-foreground: #EDE6F2;
+    --popover: #1D1722;
+    --popover-foreground: #EDE6F2;
+    --primary: #B48BF0;
+    --primary-foreground: #1A1020;
+    --secondary: #2C2238;
+    --secondary-foreground: #EDE6F2;
+    --muted: #2C2238;
+    --muted-foreground: #A99BB3;
+    --accent: #2C2238;
+    --accent-foreground: #EDE6F2;
+    --destructive: #F07171;
+    --border: #30263A;
+    --input: #3E3249;
+    --ring: #B48BF0;
+
+    --surface-2: #261E2C;
+    --primary-soft: #2C2238;
+    --track: #2A2131;
+    --positive: #4CC38A;
+    --rec: #8F6AE6;
+    --par: #E86AA6;
+    --pon: #D08A3E;
+    --est: #8E8199;
+    --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 12px 32px -12px rgb(0 0 0 / .6);
+    --hero-shadow: 0 14px 30px -18px rgb(0 0 0 / .8);
+    --glass-shadow: 0 12px 32px -12px rgb(0 0 0 / .7), inset 0 1px 0 rgb(255 255 255 / .06);
+    color-scheme: dark;
 }
 
 @utility font-display {
@@ -89,20 +134,48 @@
     background: var(--est-hatch);
 }
 
+/* Vidro da barra de baixo (protótipo: .glass). */
+@utility glass {
+    background: color-mix(in oklab, var(--card) 74%, transparent);
+    -webkit-backdrop-filter: blur(22px) saturate(1.6);
+    backdrop-filter: blur(22px) saturate(1.6);
+    border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+    box-shadow: var(--glass-shadow);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
   body {
     @apply bg-background text-foreground;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color .2s, color .2s;
   }
   html {
     @apply font-sans;
-    font-size: 112.5%;
+    -webkit-text-size-adjust: 100%;
   }
-  @media (min-width: 640px) {
+  @media (pointer: fine) {
     html {
-      font-size: 100%;
+      overscroll-behavior: none;
     }
   }
+  button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0s !important;
+      animation: none !important;
+    }
+  }
+}
+
+/* Fundo atrás do sheet (protótipo: .scrim), sem o blur do overlay do shadcn. */
+[data-slot="dialog-overlay"] {
+  background: rgb(14 10 17 / .45);
+  backdrop-filter: none;
 }

@@ -1,123 +1,58 @@
-import { useId, useState } from "react"
+import { ChevronDown, Plus, Search } from "lucide-react"
+import { useId, useState, type ReactNode } from "react"
 
 import type { Api, Schemas } from "@/api/client"
+import { Collapse } from "@/Balance"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableFooter,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import { EntryDialog, type EntryTarget } from "@/EntryDialog"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { EntryDialog, SEG_LIST, SEG_TRIGGER, type EntryTarget } from "@/EntryDialog"
 import { KindDot, LimitRuler } from "@/LimitRuler"
 import {
   cn,
+  EXPENSE_KINDS,
   formatDay,
   formatMoney,
   kindTotals,
   monthCents,
-  monthLabel,
+  monthShort,
   sumCents,
   type ExpenseKind,
 } from "@/lib/utils"
 
 type Expense = Schemas["ExpenseInMonth"]
-type Column = "Pagamento" | "Desde" | "Parcela" | "Data"
 
-type KindView = {
-  tab: string
-  /** As duas colunas do meio, na ordem do mockup. */
-  columns: [Column, Column]
-  valueHead: string
-  footer: string
-  empty: string
-  border: string
+type KindView = { label: string; plural: string; empty: string; when: string }
+
+const KINDS: Record<ExpenseKind, KindView> = {
+  recurring: { label: "Recorrente", plural: "Recorrentes", empty: "Nenhum gasto recorrente", when: "Desde" },
+  installment: { label: "Parcelamento", plural: "Parcelamentos", empty: "Nenhum parcelamento", when: "Parcela" },
+  one_off: { label: "Pontual", plural: "Pontuais", empty: "Nenhum gasto pontual", when: "Data" },
+  estimate: { label: "Estimativa", plural: "Estimativas", empty: "Nenhuma estimativa", when: "Desde" },
 }
-
-const KINDS: [ExpenseKind, KindView][] = [
-  [
-    "recurring",
-    {
-      tab: "Recorrente",
-      columns: ["Pagamento", "Desde"],
-      valueHead: "Valor",
-      footer: "Total recorrente",
-      empty: "Nenhum gasto recorrente neste mês",
-      border: "border-t-rec",
-    },
-  ],
-  [
-    "installment",
-    {
-      tab: "Parcelamento",
-      columns: ["Parcela", "Pagamento"],
-      valueHead: "Valor da parcela",
-      footer: "Total parcelado no mês",
-      empty: "Nenhum parcelamento neste mês",
-      border: "border-t-par",
-    },
-  ],
-  [
-    "one_off",
-    {
-      tab: "Pontual",
-      columns: ["Data", "Pagamento"],
-      valueHead: "Valor",
-      footer: "Total pontual",
-      empty: "Nenhum gasto pontual neste mês",
-      border: "border-t-pon",
-    },
-  ],
-  [
-    "estimate",
-    {
-      tab: "Estimativas",
-      columns: ["Pagamento", "Desde"],
-      valueHead: "Valor previsto",
-      footer: "Total estimado",
-      empty: "Nenhuma estimativa neste mês",
-      border: "border-t-est",
-    },
-  ],
-]
 
 const PAYMENT: Record<Schemas["Payment"], string> = { credit: "Crédito", debit: "Débito" }
 
-type Sort = "category" | "amount" | "name"
+type GroupBy = "kind" | "category"
 type Filters = { category: string; payment: "all" | Schemas["Payment"]; query: string }
 
 const NO_FILTERS: Filters = { category: "all", payment: "all", query: "" }
-const SORTS: Record<Sort, string> = { category: "Categoria", amount: "Valor (maior primeiro)", name: "Nome (A–Z)" }
+
+const percent = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 0 })
 
 /** Sem acento e em minúsculas, para a busca por nome. */
 function fold(text: string): string {
   return text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
 }
 
-/** Nome da categoria A–Z; gasto de categoria desconhecida vai para o fim. */
-function byCategoryName(a: string | undefined, b: string | undefined): number {
-  if (a === b) return 0
-  if (a === undefined) return 1
-  if (b === undefined) return -1
-  return a.localeCompare(b, "pt-BR")
+function isFiltered(filters: Filters): boolean {
+  return filters.category !== "all" || filters.payment !== "all" || filters.query.trim() !== ""
 }
 
-/** Os gastos que passam nos filtros, na ordem escolhida (por categoria, empata pelo maior valor). */
-function filterAndSort(items: Expense[], filters: Filters, sort: Sort, categories: Schemas["Category"][]): Expense[] {
-  const query = fold(filters.query)
-  const categoryName = (item: Expense) => categories.find((category) => category.id === item.category_id)?.name
-  const byAmount = (a: Expense, b: Expense) => monthCents(b) - monthCents(a)
-  const compare = {
-    category: (a: Expense, b: Expense) => byCategoryName(categoryName(a), categoryName(b)) || byAmount(a, b),
-    amount: byAmount,
-    name: (a: Expense, b: Expense) => a.name.localeCompare(b.name, "pt-BR"),
-  }[sort]
+/** Os gastos que passam nos filtros, do maior para o menor valor. */
+function applyFilters(items: Expense[], filters: Filters): Expense[] {
+  const query = fold(filters.query.trim())
   return items
     .filter(
       (item) =>
@@ -125,106 +60,182 @@ function filterAndSort(items: Expense[], filters: Filters, sort: Sort, categorie
         (filters.payment === "all" || item.payment === filters.payment) &&
         fold(item.name).includes(query),
     )
-    .sort(compare)
+    .sort((a, b) => monthCents(b) - monthCents(a))
+}
+
+const count = (n: number) => `${n} ${n === 1 ? "gasto" : "gastos"}`
+
+type Group = {
+  key: string
+  title: string
+  lead: ReactNode
+  meta: string
+  share?: number
+  items: Expense[]
+  kind?: ExpenseKind
+}
+
+type Category = Schemas["Category"]
+
+/** Um grupo por tipo, na ordem da régua; com filtro, só os tipos que têm resultado. */
+function kindGroups(shown: Expense[], filtered: boolean): Group[] {
+  return EXPENSE_KINDS.map((kind) => {
+    const items = shown.filter((item) => item.kind === kind)
+    return { key: `kind:${kind}`, title: KINDS[kind].plural, lead: <KindDot kind={kind} />, meta: count(items.length), items, kind }
+  }).filter((group) => !filtered || group.items.length > 0)
+}
+
+/** Um grupo por categoria, do maior total para o menor, com a fatia de cada uma no gasto do mês. */
+function categoryGroups(shown: Expense[], categories: Category[]): Group[] {
+  const spent = Math.max(1, sumCents(shown.filter((item) => !item.planned && monthCents(item) > 0)))
+  const ids = [...new Set(shown.map((item) => item.category_id))]
+  return ids
+    .map((id) => {
+      const category = categories.find((c) => c.id === id)
+      const items = shown.filter((item) => item.category_id === id)
+      const share = Math.max(0, sumCents(items.filter((item) => !item.planned))) / spent
+      return {
+        key: `cat:${id}`,
+        title: category?.name ?? "Sem categoria",
+        lead: <Tile>{category?.emoji || "❔"}</Tile>,
+        meta: `${count(items.length)} · ${percent.format(share)} do gasto`,
+        share,
+        items,
+      }
+    })
+    .sort((a, b) => sumCents(b.items) - sumCents(a.items))
+}
+
+/** Preferência salva no aparelho; sem localStorage (ou com lixo nele), o padrão. */
+function stored<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw === null ? fallback : (JSON.parse(raw) as T)
+  } catch {
+    return fallback
+  }
+}
+
+/** Marca e contexto da linha: agrupado por Tipo, a categoria; por Categoria, o tipo. */
+function rowLabels(item: Expense, groupBy: GroupBy, categories: Category[]): { mark: ReactNode; context: string } {
+  if (groupBy === "category") return { mark: <KindMark kind={item.kind} />, context: KINDS[item.kind].label }
+  const category = categories.find((c) => c.id === item.category_id)
+  return { mark: <Tile>{category?.emoji || "❔"}</Tile>, context: category?.name ?? "Sem categoria" }
 }
 
 type ExpensesProps = {
   api: Api
   month: string
   view: Schemas["MonthView"]
-  categories: Schemas["Category"][]
-  /** Ao lado do Balanço, que já mostra a régua e os totais: sem o cabeçalho "Gasto no mês". */
+  categories: Category[]
+  /** Ao lado do Balanço, que já mostra a régua e os totais: sem o resumo de topo. */
   unified?: boolean
 }
 
 export function Expenses({ api, month, view, categories, unified }: ExpensesProps) {
   const [entry, setEntry] = useState<EntryTarget | null>(null)
   const [filters, setFilters] = useState(NO_FILTERS)
-  const [sort, setSort] = useState<Sort>("category")
-  const filtered = filters.category !== "all" || filters.payment !== "all" || filters.query !== ""
+  const [groupBy, setGroupBy] = useState<GroupBy>(() => (stored<string>("bk-group", "kind") === "category" ? "category" : "kind"))
+  const [closed, setClosed] = useState<string[]>(() => stored<string[]>("bk-closed", []))
+  const filtered = isFiltered(filters)
   const clear = () => setFilters(NO_FILTERS)
-  const shown = filterAndSort(view.expenses, filters, sort, categories)
-  const monthCategories = categories
-    .filter(
-      (category) =>
-        String(category.id) === filters.category || view.expenses.some((expense) => expense.category_id === category.id),
-    )
-    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
-  const rulerTotals = kindTotals(view.expenses.filter((expense) => !expense.planned))
-  const { spent_cents, limit_cents, planned_cents } = view.summary
-  const emoji = (id: number) => categories.find((category) => category.id === id)?.emoji || "❔"
+  const shown = applyFilters(view.expenses, filters)
   const add = (kind: ExpenseKind) => setEntry({ entity: "expense", kind })
-  const panels = KINDS.map(([kind, kindView]) => ({
-    kind,
-    kindView,
-    items: shown.filter((expense) => expense.kind === kind),
-  })).filter(({ items }) => !filtered || items.length > 0)
   const edit = (item: Expense) => setEntry({ entity: "expense", kind: item.kind, item })
+  const groups = groupBy === "kind" ? kindGroups(shown, filtered) : categoryGroups(shown, categories)
+  const anyOpen = groups.some((group) => !closed.includes(group.key))
+
+  function saveClosed(next: string[]) {
+    setClosed(next)
+    localStorage.setItem("bk-closed", JSON.stringify(next))
+  }
+
+  function toggle(key: string) {
+    saveClosed(closed.includes(key) ? closed.filter((k) => k !== key) : [...closed, key])
+  }
+
+  function toggleAll() {
+    const keys = groups.map((group) => group.key)
+    saveClosed(anyOpen ? [...new Set([...closed, ...keys])] : closed.filter((key) => !keys.includes(key)))
+  }
+
+  function changeGroupBy(next: string) {
+    setGroupBy(next as GroupBy)
+    localStorage.setItem("bk-group", JSON.stringify(next))
+  }
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-6">
-      {!unified && (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <div className="hidden text-sm text-muted-foreground sm:block">Gasto no mês</div>
-            <div className="font-display text-2xl font-bold tabular-nums sm:text-4xl">
-              {formatMoney(spent_cents)}{" "}
-              <span className="text-sm font-medium text-muted-foreground sm:text-lg">
-                de {formatMoney(limit_cents)}
-              </span>
-            </div>
-            {planned_cents !== 0 && (
-              <div className="text-xs text-muted-foreground sm:text-sm">
-                + {formatMoney(planned_cents)} planejado (fora do limite)
-              </div>
-            )}
-          </div>
-          <LimitRuler totals={rulerTotals} limitCents={limit_cents} className="h-2.5 sm:h-3 sm:w-[380px]" />
+    <section aria-label="Gastos">
+      {!unified && <Summary view={view} />}
+
+      <Toolbar
+        filters={filters}
+        onChange={setFilters}
+        categories={categories}
+        expenses={view.expenses}
+        unified={unified}
+        onAdd={() => add("one_off")}
+      />
+
+      {filtered && (
+        <div className="mt-3.5 flex items-center justify-between text-[.9375rem] font-medium text-primary">
+          <span className="flex items-center gap-1">
+            Total filtrado
+            <Button variant="ghost" className={GHOST} onClick={clear}>
+              Limpar
+            </Button>
+          </span>
+          <span className="tabular-nums">{formatMoney(sumCents(shown))}</span>
         </div>
       )}
 
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <FilterBar
-            filters={filters}
-            onFilters={setFilters}
-            sort={sort}
-            onSort={setSort}
-            categories={monthCategories}
-            filtered={filtered}
-            onClear={clear}
-          />
+      <div className="mt-[22px] flex items-center justify-between gap-2">
+        <div className="flex items-center">
+          <span className="mr-1.5 hidden text-[.8125rem] text-muted-foreground sm:inline">
+            Agrupar por
+          </span>
+          <Tabs value={groupBy} onValueChange={changeGroupBy}>
+            <TabsList aria-label="Agrupar por" className={SEG_LIST}>
+              <TabsTrigger value="kind" className={SEG_TRIGGER}>
+                Tipo
+              </TabsTrigger>
+              <TabsTrigger value="category" className={SEG_TRIGGER}>
+                Categoria
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
-        <Button className="hidden sm:inline-flex" onClick={() => add("one_off")}>
-          + Novo gasto
-        </Button>
+        {groups.length > 0 && (
+          <Button variant="ghost" className={GHOST} onClick={toggleAll}>
+            {anyOpen ? "Recolher tudo" : "Expandir tudo"}
+          </Button>
+        )}
       </div>
 
-      {filtered && <MobileTotal cents={sumCents(shown)} onClear={clear} />}
-
-      {panels.length === 0 ? (
-        <FilteredEmpty onClear={clear} />
+      {groups.length === 0 ? (
+        <div className="mt-3.5 rounded-[14px] border border-dashed border-input px-4 py-7 text-center">
+          <h3 className="font-display text-[1.0625rem] font-semibold">Nenhum gasto com esses filtros</h3>
+          <p className="mt-1 mb-3.5 text-[.9375rem] text-muted-foreground">Tente outro nome ou limpe os filtros.</p>
+          <Button variant="outline" className="h-10 rounded-[11px] border-input bg-card px-3.5 text-[.9375rem] dark:bg-card" onClick={clear}>
+            Limpar Filtros
+          </Button>
+        </div>
       ) : (
-        panels.map(({ kind, kindView, items }) => (
-          <KindPanel
-            key={kind}
-            kind={kind}
-            view={kindView}
-            items={items}
-            filtered={filtered}
-            emoji={emoji}
-            onAdd={() => add(kind)}
-            onEdit={edit}
-          />
-        ))
+        <div className="mt-3.5 flex flex-col gap-3">
+          {groups.map((group) => (
+            <ExpenseGroup
+              key={group.key}
+              group={group}
+              open={!closed.includes(group.key)}
+              onToggle={() => toggle(group.key)}
+              onAdd={group.kind && (() => add(group.kind as ExpenseKind))}
+              row={(item) => (
+                <ExpenseRow key={item.id} item={item} {...rowLabels(item, groupBy, categories)} onEdit={() => edit(item)} />
+              )}
+            />
+          ))}
+        </div>
       )}
-
-      <Button
-        className="fixed right-5 bottom-[calc(6rem+env(safe-area-inset-bottom))] h-14 rounded-full px-5 text-base shadow-[0_10px_24px_-6px_rgb(119_56_178/0.45)] sm:hidden"
-        onClick={() => add("one_off")}
-      >
-        + Novo gasto
-      </Button>
 
       <EntryDialog
         api={api}
@@ -233,416 +244,310 @@ export function Expenses({ api, month, view, categories, unified }: ExpensesProp
         categories={categories}
         onClose={() => setEntry(null)}
       />
+    </section>
+  )
+}
+
+/** Resumo de topo no celular e no tablet: o gasto do mês, o limite, o planejado e a régua fina. */
+function Summary({ view }: { view: Schemas["MonthView"] }) {
+  const { spent_cents, limit_cents, planned_cents } = view.summary
+  return (
+    <div className="lg:hidden">
+      <div className="flex flex-wrap items-baseline gap-2 pt-2">
+        <span className="font-display text-[1.75rem] leading-none font-bold tracking-[-0.03em] tabular-nums">
+          {formatMoney(spent_cents)}
+        </span>
+        <span className="text-[.9375rem] text-muted-foreground">
+          de {formatMoney(limit_cents)}
+          {planned_cents !== 0 && ` · + ${formatMoney(planned_cents)} planejado`}
+        </span>
+      </div>
+      <div className="mt-3">
+        <LimitRuler totals={kindTotals(view.expenses.filter((expense) => !expense.planned))} limitCents={limit_cents} thin />
+      </div>
     </div>
   )
 }
 
-const ACTIVE_FILTER = "border-primary font-medium text-primary"
-
-/** Busca, categoria e pagamento filtram; "Ordenar" não conta como filtro. */
-function FilterBar({
-  filters,
-  onFilters,
-  sort,
-  onSort,
-  categories,
-  filtered,
-  onClear,
-}: {
+type ToolbarProps = {
   filters: Filters
-  onFilters: (filters: Filters) => void
-  sort: Sort
-  onSort: (sort: Sort) => void
-  categories: Schemas["Category"][]
-  filtered: boolean
-  onClear: () => void
-}) {
-  const trigger = "h-9 w-full px-2 text-xs sm:px-3 sm:text-sm"
+  onChange: (filters: Filters) => void
+  categories: Category[]
+  expenses: Expense[]
+  unified?: boolean
+  onAdd: () => void
+}
+
+/** Busca, categoria (só as do mês, mais a escolhida), pagamento e, na tela larga, o "+ Novo gasto". */
+function Toolbar({ filters, onChange, categories, expenses, unified, onAdd }: ToolbarProps) {
+  const monthCategories = categories
+    .filter(
+      (category) =>
+        String(category.id) === filters.category || expenses.some((expense) => expense.category_id === category.id),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"))
   return (
-    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-      <Input
-        aria-label="Buscar gasto"
-        placeholder="Buscar gasto"
-        value={filters.query}
-        onChange={(event) => onFilters({ ...filters, query: event.target.value })}
-        className={cn("h-10 sm:h-9 sm:min-w-48 sm:flex-1", filters.query && "border-primary")}
-      />
-      <div className="grid grid-cols-3 gap-2 sm:flex">
-        <Select value={filters.category} onValueChange={(category) => onFilters({ ...filters, category })}>
+    <div className={cn("mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap", unified && "mt-0")}>
+      <div className="relative sm:flex-[1_1_260px]">
+        <Search
+          aria-hidden
+          className="pointer-events-none absolute top-1/2 left-3 size-[18px] -translate-y-1/2 text-muted-foreground"
+        />
+        <Input
+          type="search"
+          aria-label="Buscar gasto"
+          placeholder="Buscar gasto…"
+          autoComplete="off"
+          spellCheck={false}
+          value={filters.query}
+          onChange={(event) => onChange({ ...filters, query: event.target.value })}
+          className="h-11 rounded-xl border-input bg-card pr-3 pl-[38px] text-base placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-ring md:text-base dark:bg-card"
+        />
+      </div>
+      <div className="flex items-center gap-2 sm:flex-[1_1_360px]">
+        <Select value={filters.category} onValueChange={(category) => onChange({ ...filters, category })}>
           <SelectTrigger
             aria-label="Filtrar por categoria"
-            className={cn(trigger, "sm:w-48", filters.category !== "all" && ACTIVE_FILTER)}
+            className={cn(
+              "min-w-[7.25rem] flex-1 rounded-[11px] border-input bg-card pr-2.5 pl-3 text-sm data-[size=default]:h-10 dark:bg-card dark:hover:bg-card",
+              filters.category !== "all" && "border-primary font-medium text-primary",
+            )}
           >
-            <SelectValue>
-              {filters.category === "all" ? <ShortLabel short="Categoria" long="Todas as categorias" /> : undefined}
-            </SelectValue>
+            <SelectValue>{filters.category === "all" ? "Categoria" : undefined}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">Todas as categorias</SelectItem>
-            {categories.map((category) => (
+            {monthCategories.map((category) => (
               <SelectItem key={category.id} value={String(category.id)}>
                 {category.emoji} {category.name}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <Select
+        <Tabs
           value={filters.payment}
-          onValueChange={(payment) => onFilters({ ...filters, payment: payment as Filters["payment"] })}
+          onValueChange={(payment) => onChange({ ...filters, payment: payment as Filters["payment"] })}
         >
-          <SelectTrigger
-            aria-label="Filtrar por pagamento"
-            className={cn(trigger, "sm:w-40", filters.payment !== "all" && ACTIVE_FILTER)}
-          >
-            <SelectValue>
-              {filters.payment === "all" ? <ShortLabel short="Pagamento" long="Crédito e débito" /> : undefined}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Crédito e débito</SelectItem>
-            <SelectItem value="credit">Crédito</SelectItem>
-            <SelectItem value="debit">Débito</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={sort} onValueChange={(value) => onSort(value as Sort)}>
-          <SelectTrigger aria-label="Ordenar por" className={cn(trigger, "sm:w-48")}>
-            <SelectValue>
-              <span className="sm:hidden">↕ {SORTS[sort]}</span>
-              <span className="hidden sm:inline">
-                <span className="text-muted-foreground">Ordenar:</span> {SORTS[sort]}
-              </span>
-            </SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {Object.entries(SORTS).map(([value, label]) => (
-              <SelectItem key={value} value={value}>
+          <TabsList aria-label="Pagamento" className={SEG_LIST}>
+            {(
+              [
+                ["all", "Todos"],
+                ["credit", "Crédito"],
+                ["debit", "Débito"],
+              ] as const
+            ).map(([value, label]) => (
+              <TabsTrigger key={value} value={value} className={cn(SEG_TRIGGER, "px-[9px]")}>
                 {label}
-              </SelectItem>
+              </TabsTrigger>
             ))}
-          </SelectContent>
-        </Select>
+          </TabsList>
+        </Tabs>
       </div>
-      {filtered && (
-        <Button variant="link" className="hidden sm:inline-flex" onClick={onClear}>
-          Limpar filtros
-        </Button>
-      )}
-    </div>
-  )
-}
-
-/** Rótulo curto no celular, longo a partir do tablet. */
-function ShortLabel({ short, long }: { short: string; long: string }) {
-  return (
-    <>
-      <span className="sm:hidden">{short}</span>
-      <span className="hidden sm:inline">{long}</span>
-    </>
-  )
-}
-
-type KindPanelProps = {
-  kind: ExpenseKind
-  view: KindView
-  items: Expense[]
-  filtered: boolean
-  emoji: (categoryId: number) => string
-  onAdd: () => void
-  onEdit: (item: Expense) => void
-}
-
-/** Um tipo de gasto: cabeçalho com o total e o "+", e a lista (celular) ou a tabela (tablet em diante). */
-function KindPanel({ kind, view, items, filtered, emoji, onAdd, onEdit }: KindPanelProps) {
-  const titleId = useId()
-  return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <KindDot kind={kind} />
-        <h2 id={titleId} className="font-display text-base font-semibold sm:text-lg">
-          {view.tab}
-        </h2>
-        <span className="ml-auto text-sm font-semibold tabular-nums">{formatMoney(sumCents(items))}</span>
-        <Button variant="outline" size="sm" aria-label={`Adicionar ${view.tab.toLowerCase()}`} onClick={onAdd}>
-          <span className="sm:hidden">+</span>
-          <span className="hidden sm:inline">+ Adicionar</span>
-        </Button>
-      </div>
-      {items.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-input p-4 text-center text-sm text-muted-foreground">
-          {view.empty}
-        </p>
-      ) : (
-        <KindItems kind={kind} view={view} items={items} filtered={filtered} emoji={emoji} onEdit={onEdit} />
-      )}
-    </section>
-  )
-}
-
-function KindItems({ kind, view, items, filtered, emoji, onEdit }: Omit<KindPanelProps, "onAdd">) {
-  const estimate = kind === "estimate"
-  const regular = items.filter((item) => !item.planned)
-  const planned = items.filter((item) => item.planned)
-  const row = (item: Expense) => (
-    <ExpenseRow key={item.id} item={item} columns={view.columns} emoji={emoji} onEdit={onEdit} />
-  )
-  return (
-    <div className="flex flex-col gap-4">
-      {regular.length > 0 && (
-        <MobileList
-          items={regular}
-          emoji={emoji}
-          onEdit={onEdit}
-          className={cn(estimate && "border border-dashed border-est ring-0")}
-        />
-      )}
-
-      {planned.length > 0 && (
-        <>
-          <div className="flex justify-between text-sm sm:hidden">
-            <span className="text-muted-foreground">Planejado (fora do limite)</span>
-            <span className="font-semibold tabular-nums">{formatMoney(sumCents(planned))}</span>
-          </div>
-          <MobileList
-            items={planned}
-            emoji={emoji}
-            onEdit={onEdit}
-            className="border border-dashed border-input ring-0"
-          />
-        </>
-      )}
-
-      <Card
-        className={cn(
-          "hidden gap-0 px-3 py-2 ring-border sm:flex",
-          estimate ? "border-t-2 border-dashed border-t-est" : cn("border-t-[3px]", view.border),
-        )}
-      >
-        {estimate && (
-          <p className="px-3 pt-2 pb-1 text-sm text-muted-foreground">
-            Previsões que já contam no gasto do mês, até você encerrar.
-          </p>
-        )}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-10" />
-              <TableHead>Nome</TableHead>
-              {view.columns.map((column) => (
-                <TableHead key={column}>{column}</TableHead>
-              ))}
-              <TableHead className="text-right">{view.valueHead}</TableHead>
-              <TableHead className="w-10" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {regular.map(row)}
-            {planned.length > 0 && <SubtotalRow label="No limite" cents={sumCents(regular)} />}
-          </TableBody>
-          {planned.length > 0 && (
-            <TableBody>
-              <TableRow className="border-dashed hover:bg-transparent">
-                <TableCell
-                  colSpan={6}
-                  className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
-                >
-                  Planejado (fora do limite)
-                </TableCell>
-              </TableRow>
-              {planned.map(row)}
-              <SubtotalRow label="Planejado" cents={sumCents(planned)} />
-            </TableBody>
-          )}
-          <TableFooter className="bg-transparent">
-            <FooterRow label={view.footer} cents={sumCents(items)} filtered={filtered} />
-          </TableFooter>
-        </Table>
-      </Card>
-    </div>
-  )
-}
-
-/** O mês tem gastos, mas nenhum passa nos filtros. */
-function FilteredEmpty({ onClear }: { onClear: () => void }) {
-  return (
-    <div className="rounded-lg border border-dashed border-input p-8 text-center">
-      <div className="font-display text-lg font-semibold">Nenhum gasto com esses filtros</div>
-      <Button variant="outline" className="mt-4" onClick={onClear}>
-        Limpar filtros
+      <Button className="hidden h-10 rounded-[11px] px-3.5 text-[.9375rem] lg:inline-flex" onClick={onAdd}>
+        + Novo gasto
       </Button>
     </div>
   )
 }
 
-/** Com filtro, no celular: a soma dos filtrados de todos os tipos e o atalho para limpar. */
-function MobileTotal({ cents, onClear }: { cents: number; onClear: () => void }) {
+/** Botão discreto em roxo do protótipo (`.btn.ghost.sm`). */
+const GHOST = "h-[34px] rounded-[11px] px-2.5 text-sm font-medium text-primary hover:bg-primary-soft hover:text-primary"
+
+function Tile({ children }: { children: ReactNode }) {
   return (
-    <div className="flex justify-between text-sm sm:hidden">
-      <span className="font-medium text-primary">Total filtrado</span>
-      <span className="flex items-center gap-2">
-        <button type="button" className="font-medium text-primary" onClick={onClear}>
-          Limpar
-        </button>
-        <span className="text-muted-foreground">·</span>
-        <span className="font-semibold tabular-nums text-primary">{formatMoney(cents)}</span>
-      </span>
-    </div>
+    <span aria-hidden className="grid size-9 flex-none place-items-center rounded-[10px] bg-surface-2 text-lg leading-none">
+      {children}
+    </span>
   )
 }
 
-/** Rodapé da tabela: o total da aba, ou "Total filtrado" com filtro ativo. */
-function FooterRow({ label, cents, filtered }: { label: string; cents: number; filtered: boolean }) {
+function KindMark({ kind }: { kind: ExpenseKind }) {
   return (
-    <TableRow>
-      <TableCell />
-      <TableCell colSpan={3} className={cn(filtered && "text-primary")}>
-        {filtered ? "Total filtrado" : label}
-      </TableCell>
-      <TableCell className={cn("text-right tabular-nums", filtered && "text-primary")}>{formatMoney(cents)}</TableCell>
-      <TableCell />
-    </TableRow>
+    <span className="grid size-9 place-items-center">
+      <KindDot kind={kind} />
+    </span>
   )
 }
 
-/** Lista do celular: um card com os gastos, cada um abre a edição. */
-function MobileList({
-  items,
-  emoji,
-  onEdit,
-  className,
-}: {
-  items: Expense[]
-  emoji: (categoryId: number) => string
-  onEdit: (item: Expense) => void
-  className?: string
-}) {
+type ExpenseGroupProps = {
+  group: Group
+  open: boolean
+  onToggle: () => void
+  onAdd?: () => void
+  row: (item: Expense) => ReactNode
+}
+
+/** Um grupo recolhível: cabeçalho com total e "+", e as linhas (com as colunas na tela larga). */
+function ExpenseGroup({ group, open, onToggle, onAdd, row }: ExpenseGroupProps) {
+  const titleId = useId()
+  const bodyId = useId()
+  const { kind, items } = group
+  const regular = items.filter((item) => !item.planned)
+  const planned = items.filter((item) => item.planned)
   return (
-    <Card className={cn("gap-0 py-0 ring-border sm:hidden", className)}>
-      <ul className="divide-y divide-border/60">
-        {items.map((item) => (
-          <li key={item.id}>
-            <button type="button" className="flex w-full items-center gap-3 px-4 py-3.5 text-left" onClick={() => onEdit(item)}>
-              <span aria-hidden>{emoji(item.category_id)}</span>
-              <span className="flex-1">
-                <span className="block text-base">{item.name}</span>
-                <span className="block text-sm text-muted-foreground">{mobileDetail(item)}</span>
+    <section
+      aria-labelledby={titleId}
+      className={cn(
+        "overflow-hidden rounded-[14px] border border-border bg-card",
+        kind === "estimate" && "border-dashed border-est",
+      )}
+    >
+      <div className="flex items-stretch">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="group/toggle flex min-w-0 flex-1 items-center gap-2.5 py-3.5 pr-1.5 pl-3.5 text-left"
+        >
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              "mr-0.5 size-[18px] flex-none text-muted-foreground transition-transform duration-[220ms] ease-(--ease-out)",
+              !open && "-rotate-90",
+            )}
+          />
+          {group.lead}
+          <span className="min-w-0 flex-1">
+            <span
+              id={titleId}
+              className="block font-display text-[1.0625rem] leading-[1.2] font-semibold tracking-[-0.015em] transition-colors group-hover/toggle:text-primary"
+            >
+              {group.title}
+            </span>
+            <span className="mt-0.5 block text-[.8125rem] text-muted-foreground">{group.meta}</span>
+            {group.share !== undefined && (
+              <span aria-hidden className="mt-[7px] block h-1 max-w-40 overflow-hidden rounded bg-track">
+                <i className="block h-full rounded bg-primary" style={{ width: `${Math.max(2, group.share * 100)}%` }} />
               </span>
-              <Money cents={monthCents(item)} className="text-base" />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </Card>
-  )
-}
-
-function ExpenseRow({
-  item,
-  columns,
-  emoji,
-  onEdit,
-}: {
-  item: Expense
-  columns: [Column, Column]
-  emoji: (categoryId: number) => string
-  onEdit: (item: Expense) => void
-}) {
-  return (
-    <TableRow>
-      <TableCell aria-hidden>{emoji(item.category_id)}</TableCell>
-      <TableCell>
-        {item.name}
-        {item.prepayment && (
-          <div className="mt-0.5 text-xs text-muted-foreground">{prepaymentDetail(item.prepayment)}</div>
+            )}
+          </span>
+          <span className="font-semibold whitespace-nowrap tabular-nums">{formatMoney(sumCents(items))}</span>
+        </button>
+        {onAdd && kind && (
+          <button
+            type="button"
+            aria-label={`Adicionar ${KINDS[kind].label.toLowerCase()}`}
+            onClick={onAdd}
+            className="grid w-12 flex-none place-items-center text-muted-foreground transition-colors hover:bg-surface-2 hover:text-primary"
+          >
+            <Plus aria-hidden className="size-5" />
+          </button>
         )}
-      </TableCell>
-      {columns.map((column) => (
-        <TableCell key={column} className={column === "Pagamento" ? undefined : "text-muted-foreground"}>
-          <ColumnValue column={column} item={item} />
-        </TableCell>
-      ))}
-      <TableCell className="text-right">
-        <Money cents={monthCents(item)} />
-      </TableCell>
-      <TableCell>
-        <Button variant="ghost" size="icon-sm" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>
-          ⋯
-        </Button>
-      </TableCell>
-    </TableRow>
+      </div>
+      <Collapse id={bodyId} open={open}>
+        {items.length === 0 && kind ? (
+          <p className="px-3.5 pt-3 pb-2.5 text-[.8125rem] text-muted-foreground">{KINDS[kind].empty} neste mês.</p>
+        ) : (
+          <>
+            {kind === "estimate" && (
+              <p className="px-3.5 pt-2.5 pb-2.5 text-[.8125rem] text-muted-foreground">
+                Previsões que já contam no gasto do mês, até você encerrar.
+              </p>
+            )}
+            <div
+              aria-hidden
+              className="hidden grid-cols-[36px_minmax(0,1fr)_96px_150px_130px] gap-3 border-t border-border px-3.5 py-2 text-xs font-semibold tracking-[.04em] text-muted-foreground uppercase lg:grid"
+            >
+              <span />
+              <span>Nome</span>
+              <span>Pagamento</span>
+              <span>{kind ? KINDS[kind].when : "Quando"}</span>
+              <span className="text-right">Valor</span>
+            </div>
+            <ul className="border-t border-border pb-1 lg:border-t-0">{regular.map(row)}</ul>
+            {planned.length > 0 && (
+              <>
+                <div className="flex justify-between border-t border-border px-3.5 pt-2.5 pb-3 text-sm text-muted-foreground">
+                  <span>No limite</span>
+                  <b className="font-semibold text-foreground tabular-nums">{formatMoney(sumCents(regular))}</b>
+                </div>
+                <div className="flex justify-between border-t border-dashed border-border px-3.5 pt-3 pb-1.5 text-xs font-semibold tracking-[.05em] text-muted-foreground uppercase">
+                  <span>Planejado (fora do limite)</span>
+                  <span className="tabular-nums">{formatMoney(sumCents(planned))}</span>
+                </div>
+                <ul className="pb-1">{planned.map(row)}</ul>
+              </>
+            )}
+          </>
+        )}
+      </Collapse>
+    </section>
   )
 }
 
-/** Subtotal de um grupo da tabela: "No limite" ou "Planejado". */
-function SubtotalRow({ label, cents }: { label: string; cents: number }) {
+/** "03/12", "2 de 4" ou "desde Jan/25". */
+function when(item: Expense): string {
+  if (item.date) return formatDay(item.date)
+  if (item.installment) return `${item.installment.number} de ${item.installment.total}`
+  return item.start_month ? `desde ${monthShort(item.start_month)}` : ""
+}
+
+function prepaidLabel(count: number): string {
+  return `+${count} ${count === 1 ? "antecipada" : "antecipadas"}`
+}
+
+type ExpenseRowProps = { item: Expense; mark: ReactNode; context: string; onEdit: () => void }
+
+/** A linha do gasto: no celular, o detalhe embaixo do nome; na tela larga, em colunas. */
+function ExpenseRow({ item, mark, context, onEdit }: ExpenseRowProps) {
+  const cents = monthCents(item)
+  const pre = item.prepayment ? ` · ${prepaidLabel(item.prepayment.count)}` : ""
   return (
-    <TableRow className="hover:bg-transparent">
-      <TableCell />
-      <TableCell colSpan={3}>{label}</TableCell>
-      <TableCell className="text-right font-medium tabular-nums">{formatMoney(cents)}</TableCell>
-      <TableCell />
-    </TableRow>
+    <li className="[&+&>button]:shadow-[inset_0_1px_0_color-mix(in_oklab,var(--border)_70%,transparent)]">
+      <button
+        type="button"
+        aria-label={`Editar ${item.name}`}
+        onClick={onEdit}
+        className="grid w-full grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-3 px-3.5 py-[11px] text-left transition-colors duration-100 hover:bg-surface-2 lg:grid-cols-[36px_minmax(0,1fr)_96px_150px_130px] lg:py-[9px]"
+      >
+        {mark}
+        <span className="min-w-0">
+          <span className="block truncate">{item.name}</span>
+          <span className="mt-px flex min-w-0 items-center gap-2 text-[.8125rem] text-muted-foreground lg:hidden">
+            {item.installment && <InstallmentTrack {...item.installment} />}
+            <span className="truncate">
+              {when(item)}
+              {pre} · {PAYMENT[item.payment].toLowerCase()} · {context}
+            </span>
+          </span>
+        </span>
+        <span className="hidden truncate text-[.9375rem] lg:block">{PAYMENT[item.payment]}</span>
+        {item.installment ? (
+          <span className="hidden items-center gap-2 overflow-hidden text-[.9375rem] whitespace-nowrap lg:flex">
+            <InstallmentTrack {...item.installment} />
+            {when(item)}
+          </span>
+        ) : (
+          <span className="hidden truncate text-[.9375rem] text-muted-foreground lg:block">{when(item)}</span>
+        )}
+        <span className={cn("text-right whitespace-nowrap tabular-nums", cents < 0 && "text-positive")}>
+          {formatMoney(cents)}
+          {item.prepayment && (
+            <small className="block text-xs text-muted-foreground">{formatMoney(item.amount_cents)} + antecipação</small>
+          )}
+          {item.kind === "estimate" && <small className="block text-xs text-muted-foreground">previsto</small>}
+        </span>
+      </button>
+    </li>
   )
 }
 
-function Money({ cents, className }: { cents: number; className?: string }) {
-  return <span className={cn("tabular-nums", cents < 0 && "text-positive", className)}>{formatMoney(cents)}</span>
-}
-
-function ColumnValue({ column, item }: { column: Column; item: Expense }) {
-  switch (column) {
-    case "Pagamento":
-      return PAYMENT[item.payment]
-    case "Desde":
-      return item.start_month ? monthLabel(item.start_month) : ""
-    case "Data":
-      return item.date ? formatDay(item.date) : ""
-    case "Parcela":
-      return item.installment ? <InstallmentTrack {...item.installment} /> : ""
-  }
-}
-
-/**
- * "2 de 4" e a trilha de quadradinhos: pagos (com o do mês) na cor do tipo, os antecipados (os
- * últimos) hachurados, o resto em lavanda.
- */
+/** Quadradinhos das parcelas: pagas (com a do mês) na cor do tipo, antecipadas (as últimas) hachuradas. */
 function InstallmentTrack({ number, total, prepaid }: Schemas["InstallmentNumber"]) {
   return (
-    <div className="flex items-center gap-2 text-foreground">
-      <span className="tabular-nums">
-        {number} de {total}
-      </span>
-      <span aria-hidden className="flex gap-0.5">
-        {Array.from({ length: total }, (_, i) => (
-          <i
-            key={i}
-            className={cn("block h-1.5 rounded-sm", total > 6 ? "w-1.5" : "w-3", squareColor(i, number, total - prepaid))}
-          />
-        ))}
-      </span>
-    </div>
+    <span aria-hidden className="inline-flex flex-none gap-[2px]">
+      {Array.from({ length: total }, (_, i) => (
+        <i key={i} className={cn("block size-1.5 rounded-[2px]", squareColor(i, number, total - prepaid))} />
+      ))}
+    </span>
   )
 }
 
 const PREPAID_SQUARE =
-  "bg-[repeating-linear-gradient(-45deg,var(--color-par)_0_1.5px,transparent_1.5px_3px)] outline outline-par -outline-offset-1"
+  "bg-[repeating-linear-gradient(-45deg,var(--color-par)_0_1.5px,transparent_1.5px_3px)] shadow-[inset_0_0_0_1px_var(--par)]"
 
 function squareColor(i: number, number: number, firstPrepaid: number): string {
   if (i < number) return "bg-par"
-  return i >= firstPrepaid ? PREPAID_SQUARE : "bg-secondary"
-}
-
-/** "+4 antecipadas · −R$ 40,00"; sem desconto, só "+4 antecipadas". */
-function prepaymentDetail({ count, discount_cents }: Schemas["PrepaymentInMonth"]): string {
-  const detail = `+${count} antecipadas`
-  return discount_cents ? `${detail} · ${formatMoney(-discount_cents)}` : detail
-}
-
-function mobileDetail(item: Expense): string {
-  const payment = PAYMENT[item.payment].toLowerCase()
-  if (item.date) return `${formatDay(item.date)}, ${payment}`
-  if (item.installment) {
-    const prepaid = item.prepayment ? ` · +${item.prepayment.count} antecipadas` : ""
-    return `${item.installment.number} de ${item.installment.total}${prepaid}, ${payment}`
-  }
-  return item.start_month ? `desde ${monthLabel(item.start_month)}, ${payment}` : payment
+  return i >= firstPrepaid ? PREPAID_SQUARE : "bg-track"
 }

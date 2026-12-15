@@ -9,6 +9,7 @@ import { Card } from "@/components/ui/card"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { SEG_LIST, SEG_TRIGGER } from "@/EntryDialog"
 import { KindDot } from "@/LimitRuler"
 import { cn, formatMoney, monthLabel, monthName, monthShort, shiftMonth } from "@/lib/utils"
 
@@ -27,7 +28,7 @@ const SPENT_CHART: ChartConfig = {
   installment: { label: "Parcelas", color: "var(--par)" },
   one_off: { label: "Pontual", color: "var(--pon)" },
   estimate: { label: "Estimativas", color: "var(--est)" },
-  planned: { label: "Planejado", color: "var(--secondary)" },
+  planned: { label: "Planejado", color: "var(--surface-2)" },
   limit: { label: "Limite", color: "var(--foreground)" },
 }
 
@@ -83,7 +84,7 @@ export function Analysis({ api, month, categories }: AnalysisProps) {
   }
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2 sm:gap-6">
+    <section aria-label="Análise" className="flex flex-col gap-4 pt-2 lg:grid lg:grid-cols-2 lg:items-start lg:gap-6 lg:pt-0">
       <WhereCard month={month} trend={current} label={label} />
       <CompareCard
         month={month}
@@ -93,11 +94,11 @@ export function Analysis({ api, month, categories }: AnalysisProps) {
         after={current}
         label={label}
       />
-      <div className="flex items-center gap-3 sm:col-span-2">
+      <div className="flex items-center gap-3 lg:col-span-2">
         <Tabs value={period} onValueChange={setPeriod}>
-          <TabsList className="h-9 border border-border bg-card">
+          <TabsList aria-label="Período dos gráficos" className={SEG_LIST}>
             {PERIODS.map(([value, text]) => (
-              <TabsTrigger key={value} value={value} className="px-3">
+              <TabsTrigger key={value} value={value} className={SEG_TRIGGER}>
                 {text}
               </TabsTrigger>
             ))}
@@ -107,14 +108,14 @@ export function Analysis({ api, month, categories }: AnalysisProps) {
       </div>
       <SpentCard month={month} series={series.data} />
       <SavingsCard month={month} series={series.data} current={current} />
-    </div>
+    </section>
   )
 }
 
 function ChartCard({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <Card className="gap-3 p-5 ring-border">
-      <div className="flex flex-wrap items-center gap-2">
+    <Card className="gap-3 rounded-[14px] border border-border px-4 py-[18px] text-base ring-0">
+      <div className="flex flex-wrap items-center gap-2.5">
         <h2 className="font-display text-lg font-semibold">{title}</h2>
         {action}
       </div>
@@ -160,42 +161,69 @@ export function pieSlices(rows: Trend["categories"], label: Label): Slice[] {
 }
 
 function WhereCard({ month, trend, label }: { month: string; trend?: Trend; label: Label }) {
+  const [active, setActive] = useState<number | null>(null)
   const rows = trend?.categories ?? []
   const total = rows.reduce((sum, row) => sum + row.cents, 0)
   const slices = pieSlices(rows, label)
   const fill = (id: number) => slices.find((slice) => slice.id === id)?.fill || OTHERS_FILL
+  const share = (cents: number) => (total > 0 ? `${Math.round((cents / total) * 100)}%` : "—")
+  const focused = active === null ? undefined : slices[active]
   return (
     <ChartCard title="Onde foi o dinheiro">
       <div className="-mt-2 text-sm text-muted-foreground">
         {monthLabel(month)} · {formatMoney(total)} com o planejado
       </div>
-      <div className="grid items-center gap-4 sm:grid-cols-[180px_1fr]">
-        <ChartContainer config={{}} className="mx-auto aspect-square h-44">
-          <PieChart>
-            <ChartTooltip content={<ChartTooltipContent hideLabel formatter={moneyTooltip({})} />} />
-            <Pie data={slices} dataKey="cents" nameKey="name" innerRadius={50}>
-              {slices.map((slice) => (
-                <Cell key={String(slice.id)} fill={slice.fill} />
-              ))}
-            </Pie>
-          </PieChart>
-        </ChartContainer>
-        <ul className="flex flex-col gap-2">
+      <div className="grid items-center gap-4 sm:grid-cols-[176px_minmax(0,1fr)] sm:gap-6">
+        <div className="relative mx-auto size-44">
+          <ChartContainer config={{}} className="aspect-square size-44">
+            <PieChart>
+              <Pie
+                data={slices}
+                dataKey="cents"
+                nameKey="name"
+                innerRadius={52}
+                outerRadius={84}
+                startAngle={90}
+                endAngle={-270}
+                stroke="var(--card)"
+                strokeWidth={2}
+                isAnimationActive={false}
+                onMouseEnter={(_, index) => setActive(index)}
+                onMouseLeave={() => setActive(null)}
+              >
+                {slices.map((slice, i) => (
+                  <Cell
+                    key={String(slice.id)}
+                    fill={slice.fill}
+                    className="transition-opacity duration-150"
+                    opacity={active === null || active === i ? 1 : 0.35}
+                  />
+                ))}
+              </Pie>
+            </PieChart>
+          </ChartContainer>
+          <div className="pointer-events-none absolute inset-0 grid place-content-center text-center">
+            <b className="font-display text-[1.0625rem] leading-[1.15] font-bold tracking-[-0.02em] tabular-nums">
+              {formatMoney(focused ? focused.cents : total)}
+            </b>
+            <span className="text-xs text-muted-foreground">
+              {focused ? `${focused.name} · ${share(focused.cents)}` : "no mês"}
+            </span>
+          </div>
+        </div>
+        <ul className="flex flex-col gap-[9px]">
           {rows.map((row) => (
             <li key={row.category_id} className="flex items-center justify-between gap-3 text-sm">
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 items-center gap-2">
                 <i
                   aria-hidden
                   className="inline-block size-2.5 shrink-0 rounded-full"
                   style={{ background: fill(row.category_id) }}
                 />
-                {label(row.category_id)}
+                <span className="truncate">{label(row.category_id)}</span>
               </span>
               <span className="whitespace-nowrap tabular-nums">
-                {formatMoney(row.cents)}{" "}
-                <span className="text-muted-foreground">
-                  · {total > 0 ? `${Math.round((row.cents / total) * 100)}%` : "—"}
-                </span>
+                {formatMoney(row.cents)} <span className="text-muted-foreground">· {share(row.cents)}</span>
               </span>
             </li>
           ))}
@@ -240,7 +268,10 @@ function CompareCard({ month, compareMonth, onCompare, before, after, label }: C
       title="Comparado a"
       action={
         <Select value={compareMonth} onValueChange={onCompare}>
-          <SelectTrigger aria-label="Mês de comparação" className="w-auto font-medium">
+          <SelectTrigger
+            aria-label="Mês de comparação"
+            className="w-auto rounded-[11px] border-input bg-card pr-2.5 pl-3 font-medium data-[size=default]:h-9 dark:bg-card dark:hover:bg-card"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -255,7 +286,7 @@ function CompareCard({ month, compareMonth, onCompare, before, after, label }: C
     >
       <ul className="grid sm:grid-cols-2 sm:gap-x-6">
         {rows.map((row) => (
-          <li key={row.id} className="flex items-center justify-between gap-3 border-b border-border/60 py-2">
+          <li key={row.id} className="flex items-center justify-between gap-3 border-b border-border/70 py-[9px]">
             <span className="min-w-0">
               <span className="block text-sm">{label(row.id)}</span>
               <span className="block text-xs text-muted-foreground tabular-nums">
@@ -329,7 +360,7 @@ function SpentCard({ month, series }: { month: string; series: Trend[] }) {
           <Line dataKey="limit" stroke="var(--color-limit)" strokeWidth={2} strokeDasharray="5 4" dot={false} />
         </ComposedChart>
       </ChartContainer>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
         {LEGEND.map(([kind, text]) => (
           <span key={kind} className="flex items-center gap-1.5">
             <KindDot kind={kind} />
@@ -337,10 +368,13 @@ function SpentCard({ month, series }: { month: string; series: Trend[] }) {
           </span>
         ))}
         <span className="flex items-center gap-1.5">
-          <i aria-hidden className="inline-block size-2.5 rounded-full border border-dashed border-est" />
+          <i aria-hidden className="inline-block size-2.5 rounded-full border border-dashed border-est bg-surface-2" />
           Planejado
         </span>
-        <span>╌ Limite</span>
+        <span className="flex items-center gap-1.5">
+          <Dash />
+          Limite
+        </span>
       </div>
     </ChartCard>
   )
@@ -373,10 +407,18 @@ function SavingsCard({ month, series, current }: { month: string; series: Trend[
           <Line dataKey="goal" stroke="var(--color-goal)" strokeWidth={2} strokeDasharray="5 4" dot={false} />
         </ComposedChart>
       </ChartContainer>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <span>╌ Meta de poupança</span>
+      <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
+        <span className="flex items-center gap-1.5">
+          <Dash />
+          Meta de poupança
+        </span>
         <span>Entradas − gasto − planejado. Verde quando bateu a meta.</span>
       </div>
     </ChartCard>
   )
+}
+
+/** Traço da linha tracejada (Limite, Meta) na legenda. */
+function Dash() {
+  return <i aria-hidden className="inline-block w-3.5 border-t-2 border-dashed border-foreground" />
 }

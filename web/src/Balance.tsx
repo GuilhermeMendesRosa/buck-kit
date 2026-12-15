@@ -1,9 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { useState, type FormEvent } from "react"
+import { ChevronDown, Plus } from "lucide-react"
+import { useId, useState, type FormEvent, type ReactNode } from "react"
 
 import type { Api, Schemas } from "@/api/client"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -12,36 +12,29 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableFooter,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-import { EntryDialog, Field, MoneyInput, type EntryTarget } from "@/EntryDialog"
+import { EntryDialog, Field, Grabber, MoneyInput, SHEET, type EntryTarget } from "@/EntryDialog"
 import { KindDot, LimitRuler } from "@/LimitRuler"
+import { useMediaQuery } from "@/lib/use-media-query"
 import {
   centsToInput,
   cn,
+  currentMonth,
   formatDay,
   formatMoney,
   kindTotals,
   monthLabel,
   monthName,
+  monthShort,
   parseCents,
   saveOrToast,
   sumCents,
+  today,
 } from "@/lib/utils"
 
 type BalanceProps = {
   api: Api
   month: string
   view: Schemas["MonthView"]
-  /** Uma coluna só, para ficar ao lado dos Gastos na tela larga. */
-  compact?: boolean
 }
 
 export const LEGEND = [
@@ -51,119 +44,123 @@ export const LEGEND = [
   ["estimate", "Estimativas"],
 ] as const
 
-/** Na coluna ao lado dos Gastos, tudo empilhado e o valor principal menor. */
-function balanceLayout(compact?: boolean) {
-  return compact
-    ? { top: "", hero: "sm:text-6xl", incomes: "" }
-    : { top: "sm:grid-cols-[1fr_340px]", hero: "sm:text-[76px]", incomes: "sm:grid-cols-2" }
+const percent = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 0 })
+
+/** Hoje ("2026-12-03"): o dia, quantos dias o mês tem e quantos faltam contando hoje. */
+function monthPace(date: string): { day: number; days: number; left: number } {
+  const [year, month, day] = date.split("-").map(Number)
+  const days = new Date(year, month, 0).getDate()
+  return { day, days, left: days - day + 1 }
 }
 
-export function Balance({ api, month, view, compact }: BalanceProps) {
-  const layout = balanceLayout(compact)
+/** "R$ 549" e ",10" separados: os centavos saem menores no hero. */
+function splitCents(cents: number): [string, string] {
+  const whole = Math.trunc(cents / 100)
+  return [formatMoney(whole * 100).replace(/,00$/, ""), `,${String(Math.abs(cents % 100)).padStart(2, "0")}`]
+}
+
+export function Balance({ api, month, view }: BalanceProps) {
   const [entry, setEntry] = useState<EntryTarget | null>(null)
   const [editingGoal, setEditingGoal] = useState(false)
   const { summary, incomes } = view
   const totals = kindTotals(view.expenses.filter((expense) => !expense.planned))
   const empty =
     incomes.length === 0 && view.expenses.length === 0 && summary.savings_goal_cents === 0
-  const fixed = incomes.filter((income) => income.kind === "fixed")
-  const variable = incomes.filter((income) => income.kind === "variable")
-  const goalButton = (className: string) => (
-    <Button variant="outline" className={className} onClick={() => setEditingGoal(true)}>
-      Editar meta de poupança
-    </Button>
-  )
+  // Por dia, hoje e ritmo só fazem sentido no mês que está correndo.
+  const pace = month === currentMonth() && !empty ? monthPace(today()) : null
+  const sorted = [...incomes].sort((a, b) => Number(a.kind === "variable") - Number(b.kind === "variable"))
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-8">
-      <div className={cn("grid items-end gap-5 sm:gap-10", layout.top)}>
-        <div>
-          <div
-            className={cn(
-              "rounded-xl px-5 py-5 sm:px-7 sm:py-6",
-              empty ? "bg-secondary" : "bg-brand text-white",
-            )}
-          >
-            <div className={cn("text-sm sm:text-base", empty ? "text-muted-foreground" : "text-white/80")}>
-              Ainda dá pra gastar<span className="hidden sm:inline"> em {monthName(month)}</span>
-            </div>
-            <div
-              className={cn(
-                "mt-1 font-display text-4xl leading-none font-bold tabular-nums sm:mt-2 sm:text-5xl",
-                layout.hero,
-                empty && "text-muted-foreground/50",
-              )}
-            >
-              {formatMoney(summary.remaining_cents)}
-            </div>
-          </div>
-          <LimitRuler totals={totals} limitCents={summary.limit_cents} className="mt-4 h-3 sm:mt-6 sm:h-4" />
-          {!empty && (
-            <div className="mt-3 hidden flex-wrap gap-x-5 gap-y-1 text-sm whitespace-nowrap text-muted-foreground sm:flex">
-              {LEGEND.map(([kind, label]) => (
-                <span key={kind} className="flex items-center gap-2">
-                  <KindDot kind={kind} />
-                  {label} {formatMoney(totals[kind])}
-                </span>
-              ))}
-            </div>
-          )}
-          {summary.income_cents > 0 && (
-            <div className="mt-4 flex items-baseline justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
-              <div>
-                <div className="text-sm text-muted-foreground">Entrou em {monthName(month)}</div>
-                <div className="mt-0.5 text-xs text-muted-foreground">
-                  fixo {formatMoney(summary.fixed_income_cents)} + variável{" "}
-                  {formatMoney(summary.income_cents - summary.fixed_income_cents)}
-                </div>
-              </div>
-              <div className="font-display text-xl font-bold whitespace-nowrap tabular-nums sm:text-2xl">
-                {formatMoney(summary.income_cents)}
-              </div>
-            </div>
-          )}
-        </div>
+    <section aria-label="Balanço">
+      <Hero month={month} remaining={summary.remaining_cents} empty={empty} daysLeft={pace?.left} />
 
-        {empty ? (
-          <Card className="p-5 text-sm text-muted-foreground ring-border">
-            Sem entradas nem meta neste mês. Comece pelo salário: o limite aparece assim que houver
-            entrada.
-          </Card>
+      <div className="relative mt-[22px] mb-1.5 pb-[22px]">
+        <LimitRuler totals={totals} limitCents={summary.limit_cents} />
+        {pace && (
+          <>
+            <i
+              aria-hidden
+              className="absolute -top-[5px] h-6 w-0.5 -translate-x-px rounded-xs bg-foreground"
+              style={{ left: `${((pace.day - 0.5) / pace.days) * 100}%` }}
+            />
+            <span
+              className="absolute top-6 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground"
+              style={{ left: `${((pace.day - 0.5) / pace.days) * 100}%` }}
+            >
+              hoje, {pace.day}/{month.slice(5)}
+            </span>
+          </>
+        )}
+      </div>
+      {pace && summary.limit_cents > 0 && (
+        <p className="mt-1 text-[.9375rem]">
+          Você usou <b>{percent.format(summary.spent_cents / summary.limit_cents)}</b> do limite com{" "}
+          <b>{percent.format(pace.day / pace.days)}</b> do mês corrido.
+        </p>
+      )}
+      <ul className="mt-[18px] grid grid-cols-2 gap-x-5 gap-y-2.5 text-sm">
+        {LEGEND.map(([kind, label]) => (
+          <li key={kind} className="flex items-center gap-2">
+            <KindDot kind={kind} />
+            {label}
+            <span className="ml-auto tabular-nums">{formatMoney(totals[kind])}</span>
+          </li>
+        ))}
+      </ul>
+
+      {!empty && <MonthAccount summary={summary} hasVariable={incomes.some((income) => income.kind === "variable")} />}
+
+      <div className="mt-7">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="font-display text-lg font-semibold">Entradas</h2>
+          <span className="ml-auto text-sm text-muted-foreground tabular-nums">{formatMoney(sumCents(incomes))}</span>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Adicionar entrada"
+            className="-my-1 -mr-2 size-9 rounded-[11px] text-primary hover:bg-primary-soft hover:text-primary"
+            onClick={() => setEntry({ entity: "income", kind: "fixed" })}
+          >
+            <Plus className="size-5" />
+          </Button>
+        </div>
+        {sorted.length === 0 ? (
+          <div className="rounded-[14px] border border-dashed border-input px-4 py-7 text-center">
+            <h3 className="font-display text-[1.0625rem] font-semibold">Nenhuma entrada</h3>
+            <p className="mt-1 mb-3.5 text-[.9375rem] text-muted-foreground">Salário e o que mais cai no mês.</p>
+            <Button className={BTN} onClick={() => setEntry({ entity: "income", kind: "fixed" })}>
+              + Adicionar entrada
+            </Button>
+          </div>
         ) : (
-          <Card className="gap-0 p-4 text-sm ring-border sm:p-5">
-            <MonthAccount summary={summary} hasVariable={variable.length > 0} />
-            {goalButton("mt-4 hidden w-full sm:inline-flex")}
-          </Card>
+          <div className="rounded-[14px] border border-border bg-card px-4 py-0.5">
+            {sorted.map((income) => (
+              <IncomeRow
+                key={income.id}
+                income={income}
+                onEdit={() => setEntry({ entity: "income", kind: income.kind, item: income })}
+              />
+            ))}
+          </div>
         )}
       </div>
 
-      <div className={cn("grid gap-5 sm:gap-6", layout.incomes)}>
-        <IncomeList
-          title="Entradas fixas"
-          dateColumn="Desde"
-          incomes={fixed}
-          when={(income) => (income.start_month ? monthLabel(income.start_month) : "")}
-          addLabel="Adicionar entrada fixa"
-          emptyTitle="Nenhuma entrada fixa"
-          emptyText="Salário e o que mais cai todo mês."
-          primaryEmptyButton
-          onAdd={() => setEntry({ entity: "income", kind: "fixed" })}
-          onEdit={(item) => setEntry({ entity: "income", kind: "fixed", item })}
-        />
-        <IncomeList
-          title="Entradas variáveis"
-          dateColumn="Data"
-          incomes={variable}
-          when={(income) => (income.date ? formatDay(income.date) : "")}
-          addLabel="Adicionar entrada variável"
-          emptyTitle="Nenhuma entrada variável"
-          emptyText="13º, PLR, férias e outras entradas avulsas."
-          releasedColumn
-          onAdd={() => setEntry({ entity: "income", kind: "variable" })}
-          onEdit={(item) => setEntry({ entity: "income", kind: "variable", item })}
-        />
+      <div className="mt-3 flex items-center gap-3 rounded-[14px] bg-primary-soft px-4 py-3.5">
+        <div className="flex-1">
+          <div className="text-sm text-muted-foreground">Meta de poupança</div>
+          <div className="font-display text-xl leading-[1.2] font-bold tabular-nums">
+            {formatMoney(summary.savings_goal_cents)}
+          </div>
+        </div>
+        <Button
+          variant="outline"
+          aria-label="Editar meta de poupança"
+          className={cn(BTN, "h-[34px] border-input bg-card px-2.5 text-sm dark:bg-card")}
+          onClick={() => setEditingGoal(true)}
+        >
+          Editar
+        </Button>
       </div>
-      {goalButton("w-full sm:hidden")}
 
       <EntryDialog
         api={api}
@@ -179,28 +176,116 @@ export function Balance({ api, month, view, compact }: BalanceProps) {
         open={editingGoal}
         onClose={() => setEditingGoal(false)}
       />
+    </section>
+  )
+}
+
+/** Botão do protótipo (`.btn`): 40px, cantos de 11px. */
+const BTN = "h-10 rounded-[11px] px-3.5 text-[.9375rem] font-medium"
+
+/** O cartão de gradiente: quanto ainda dá pra gastar, com os centavos menores, e o por dia. */
+function Hero({ month, remaining, empty, daysLeft }: { month: string; remaining: number; empty: boolean; daysLeft?: number }) {
+  const [whole, cents] = splitCents(remaining)
+  return (
+    <div
+      className={cn(
+        "mt-2 rounded-2xl px-5 pt-5 pb-[18px] lg:px-7 lg:pt-6 lg:pb-[22px]",
+        empty ? "bg-secondary text-muted-foreground" : "bg-brand text-white shadow-(--hero-shadow)",
+      )}
+    >
+      <div className={cn("text-[.9375rem]", !empty && "text-white/82")}>Ainda dá pra gastar em {monthName(month)}</div>
+      <div
+        aria-label={formatMoney(remaining)}
+        className={cn(
+          "mt-1.5 font-display text-[clamp(2.5rem,12vw,3.75rem)] leading-none font-bold tracking-[-0.035em] tabular-nums lg:text-[3.5rem]",
+          empty && "text-muted-foreground/50",
+        )}
+      >
+        {whole}
+        <span className={cn("text-[.5em] tracking-[-0.01em]", !empty && "text-white/78")}>{cents}</span>
+      </div>
+      <HeroSub remaining={remaining} empty={empty} daysLeft={daysLeft} />
     </div>
   )
 }
 
-/** A conta do mês (ADR 0013): de onde sai o Limite, o Restante e o planejado à parte. */
+function HeroSub({ remaining, empty, daysLeft }: { remaining: number; empty: boolean; daysLeft?: number }) {
+  let text: ReactNode = null
+  if (empty)
+    text = "Sem entradas nem meta neste mês. Comece pelo salário: o limite aparece assim que houver entrada."
+  else if (remaining <= 0)
+    text = (
+      <>
+        O limite do mês já foi passado em <b className="font-semibold text-white tabular-nums">{formatMoney(Math.abs(remaining))}</b>.
+      </>
+    )
+  else if (daysLeft)
+    text = (
+      <>
+        Dá <b className="font-semibold text-white tabular-nums">{formatMoney(Math.floor(remaining / daysLeft))}</b> por dia
+        nos {daysLeft} dias que faltam.
+      </>
+    )
+  if (!text) return null
+  return <div className={cn("mt-3 text-[.9375rem]", !empty && "text-white/82")}>{text}</div>
+}
+
+/** A conta do mês (ADR 0013), recolhível: de onde sai o Limite, o Restante e o planejado à parte. */
 function MonthAccount({ summary, hasVariable }: { summary: Schemas["MonthSummary"]; hasVariable: boolean }) {
+  const wide = useMediaQuery("(min-width: 1024px)")
+  const [choice, setChoice] = useState<boolean | null>(null)
+  const open = choice ?? wide
+  const panelId = useId()
   return (
-    <>
-      <Line label="Entradas fixas" value={summary.fixed_income_cents} />
-      <Line label="− Meta de poupança" value={summary.savings_goal_cents} />
-      {hasVariable && <Line label="+ Variáveis liberadas" value={summary.released_cents} />}
-      <Line label="Limite" value={summary.limit_cents} total />
-      <Line label="− Gasto no mês" value={summary.spent_cents} />
-      <Line label="Restante" value={summary.remaining_cents} total className="hidden text-primary sm:flex" />
-      {summary.planned_cents !== 0 && (
-        <Line
-          label="Planejado (fora do limite)"
-          value={summary.planned_cents}
-          className="mt-1 border-t border-dashed border-border pt-2"
+    <div className="mt-7">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setChoice(!open)}
+        className="flex w-full items-center gap-2.5 rounded-[14px] border border-border bg-card px-4 py-3.5 text-left transition-colors hover:border-input"
+      >
+        <ChevronDown
+          aria-hidden
+          className={cn("size-[18px] flex-none text-muted-foreground transition-transform duration-[220ms] ease-(--ease-out)", !open && "-rotate-90")}
         />
+        <span className="font-semibold">A conta do mês</span>
+        <span className="ml-auto text-sm text-muted-foreground tabular-nums">Limite {formatMoney(summary.limit_cents)}</span>
+      </button>
+      <Collapse id={panelId} open={open}>
+        <ul className="px-4 pt-1.5 pb-1 text-[.9375rem]">
+          <Line label="Entradas fixas" value={summary.fixed_income_cents} />
+          <Line label="− Meta de poupança" value={summary.savings_goal_cents} />
+          {hasVariable && <Line label="+ Variáveis liberadas" value={summary.released_cents} />}
+          <Line label="Limite" value={summary.limit_cents} total />
+          <Line label="− Gasto no mês" value={summary.spent_cents} />
+          <Line label="Restante" value={summary.remaining_cents} total className="[&>span:last-child]:text-primary" />
+          {summary.planned_cents !== 0 && (
+            <Line
+              label="Planejado (fora do limite)"
+              value={summary.planned_cents}
+              className="mt-1.5 border-t border-dashed border-border pt-2.5"
+            />
+          )}
+        </ul>
+      </Collapse>
+    </div>
+  )
+}
+
+/** Painel que abre e fecha animando a altura (protótipo: `.panel`); fechado, fica inerte. */
+export function Collapse({ id, open, children }: { id: string; open: boolean; children: ReactNode }) {
+  return (
+    <div
+      id={id}
+      inert={!open}
+      className={cn(
+        "grid transition-[grid-template-rows,opacity] duration-[260ms] ease-(--ease-out)",
+        open ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0",
       )}
-    </>
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
   )
 }
 
@@ -216,130 +301,44 @@ function Line({
   className?: string
 }) {
   return (
-    <div
+    <li
       className={cn(
-        "flex justify-between py-1",
-        total && "mt-1 border-t border-border pt-2 font-semibold",
+        "flex justify-between gap-3 py-[7px]",
+        total && "mt-1 border-t border-border pt-2.5 font-semibold",
         className,
       )}
     >
       <span className={total ? undefined : "text-muted-foreground"}>{label}</span>
       <span className="tabular-nums">{formatMoney(value)}</span>
-    </div>
+    </li>
   )
 }
 
 type Income = Schemas["Income"]
 
-type IncomeListProps = {
-  title: string
-  dateColumn: string
-  incomes: Income[]
-  when: (income: Income) => string
-  addLabel: string
-  emptyTitle: string
-  emptyText: string
-  primaryEmptyButton?: boolean
-  /** Coluna "Pro limite" (entradas variáveis, ADR 0013). */
-  releasedColumn?: boolean
-  onAdd: () => void
-  onEdit: (income: Income) => void
-}
-
-function IncomeList(props: IncomeListProps) {
-  const { title, dateColumn, incomes, when, addLabel, releasedColumn, onAdd, onEdit } = props
-  if (incomes.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed border-input p-8 text-center">
-        <div className="font-display text-lg font-semibold">{props.emptyTitle}</div>
-        <div className="mt-1 text-sm text-muted-foreground">{props.emptyText}</div>
-        <Button
-          variant={props.primaryEmptyButton ? "default" : "outline"}
-          className="mt-4"
-          aria-label={addLabel}
-          onClick={onAdd}
-        >
-          + {addLabel}
-        </Button>
-      </div>
-    )
-  }
+/** Linha da entrada: o nome, a tag Fixa/Variável com o desde ou a data e o quanto vai pro limite. */
+function IncomeRow({ income, onEdit }: { income: Income; onEdit: () => void }) {
+  const fixed = income.kind === "fixed"
   return (
-    <Card className="gap-2 p-4 ring-border sm:p-5">
-      <div className="flex items-center justify-between">
-        <h2 className="font-display text-base font-semibold sm:text-lg">{title}</h2>
-        <Button variant="outline" size="sm" aria-label={addLabel} onClick={onAdd}>
-          <span className="sm:hidden">+</span>
-          <span className="hidden sm:inline">+ Adicionar</span>
-        </Button>
-      </div>
-
-      <ul className="sm:hidden">
-        {incomes.map((income) => (
-          <li key={income.id}>
-            <button
-              type="button"
-              className="flex w-full justify-between py-1 text-left text-sm"
-              onClick={() => onEdit(income)}
-            >
-              <span>
-                {income.name}
-                {income.kind === "variable" && `, ${when(income)}`}
-                {releasedColumn && (
-                  <span className="block text-xs text-muted-foreground">
-                    · {formatMoney(income.released_cents)} pro limite
-                  </span>
-                )}
-              </span>
-              <span className="tabular-nums">{formatMoney(income.amount_cents)}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <Table className="hidden sm:table">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Nome</TableHead>
-            <TableHead>{dateColumn}</TableHead>
-            {releasedColumn && <TableHead className="text-right">Pro limite</TableHead>}
-            <TableHead className="text-right">Valor</TableHead>
-            <TableHead className="w-10" />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {incomes.map((income) => (
-            <TableRow key={income.id}>
-              <TableCell>{income.name}</TableCell>
-              <TableCell className="text-muted-foreground">{when(income)}</TableCell>
-              {releasedColumn && (
-                <TableCell className="text-right text-muted-foreground tabular-nums">
-                  {formatMoney(income.released_cents)}
-                </TableCell>
-              )}
-              <TableCell className="text-right tabular-nums">{formatMoney(income.amount_cents)}</TableCell>
-              <TableCell>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Editar ${income.name}`}
-                  onClick={() => onEdit(income)}
-                >
-                  ⋯
-                </Button>
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-        <TableFooter className="bg-transparent">
-          <TableRow>
-            <TableCell colSpan={releasedColumn ? 3 : 2}>Total</TableCell>
-            <TableCell className="text-right tabular-nums">{formatMoney(sumCents(incomes))}</TableCell>
-            <TableCell />
-          </TableRow>
-        </TableFooter>
-      </Table>
-    </Card>
+    <button
+      type="button"
+      aria-label={`Editar ${income.name}`}
+      onClick={onEdit}
+      className="flex w-full items-center gap-3 py-3 text-left [&+&]:border-t [&+&]:border-border"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block">{income.name}</span>
+        <span className="block text-[.8125rem] text-muted-foreground">
+          <span className="mr-1.5 inline-block rounded-md border border-border px-1.5 py-px align-[1px] text-[11px] font-semibold tracking-[.04em] uppercase">
+            {fixed ? "Fixa" : "Variável"}
+          </span>
+          {fixed
+            ? income.start_month && `desde ${monthShort(income.start_month)}`
+            : `${income.date ? formatDay(income.date) : ""} · ${formatMoney(income.released_cents)} pro limite`}
+        </span>
+      </span>
+      <span className="tabular-nums">{formatMoney(income.amount_cents)}</span>
+    </button>
   )
 }
 
@@ -355,7 +354,8 @@ function GoalDialog({ api, month, summary, open, onClose }: GoalDialogProps) {
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       {open && (
-        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] gap-5 overflow-y-auto p-6 sm:max-w-md" showCloseButton={false}>
+        <DialogContent className={SHEET} showCloseButton={false}>
+          <Grabber />
           <GoalForm api={api} month={month} summary={summary} onClose={onClose} />
         </DialogContent>
       )}
@@ -385,29 +385,31 @@ function GoalForm({ api, month, summary, onClose }: Omit<GoalDialogProps, "open"
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-5">
-      <DialogHeader>
-        <DialogTitle className="font-display text-xl font-semibold">Meta de poupança</DialogTitle>
+    <form onSubmit={submit}>
+      <DialogHeader className="gap-1">
+        <DialogTitle className="font-display text-xl leading-tight font-semibold">Meta de poupança</DialogTitle>
         <DialogDescription>
           Vale de {monthLabel(month)} em diante, até você mudar de novo.
         </DialogDescription>
       </DialogHeader>
       <Field label="Guardar por mês">
         {(id) => (
-          <MoneyInput id={id} value={amount} onChange={setAmount} className="h-12 font-display text-xl" />
+          <MoneyInput id={id} value={amount} onChange={setAmount} big />
         )}
       </Field>
-      <div className="flex justify-between rounded-md border border-border bg-secondary px-3 py-2.5 text-sm">
+      <div className="mt-4 flex justify-between rounded-xl border border-border bg-surface-2 px-3 py-2.5 text-sm">
         <span className="text-muted-foreground">Limite de gastos em {monthLabel(month)}</span>
         <span className="font-semibold tabular-nums">
           {formatMoney(summary.fixed_income_cents + summary.released_cents - goal)}
         </span>
       </div>
-      <DialogFooter className="m-0 flex-row justify-end gap-2 border-t-0 bg-transparent p-0">
-        <Button type="button" variant="outline" onClick={onClose}>
+      <DialogFooter className="m-0 mt-6 flex-row gap-2.5 border-t-0 bg-transparent p-0">
+        <Button type="button" variant="outline" className={cn(BTN, "h-12 flex-1 dark:bg-card")} onClick={onClose}>
           Cancelar
         </Button>
-        <Button type="submit">Salvar meta</Button>
+        <Button type="submit" className={cn(BTN, "h-12 flex-1")}>
+          Salvar meta
+        </Button>
       </DialogFooter>
     </form>
   )

@@ -1,5 +1,6 @@
 import { keepPreviousData, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
-import { ChartPie, type LucideIcon, Receipt, Scale } from "lucide-react"
+import { ChartPie, ChevronLeft, ChevronRight, type LucideIcon, Plus, Receipt, Scale } from "lucide-react"
+import { ThemeProvider } from "next-themes"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
@@ -8,18 +9,22 @@ import { Analysis } from "@/Analysis"
 import { ApiKeyForm } from "@/ApiKeyForm"
 import { Balance } from "@/Balance"
 import { Expenses } from "@/Expenses"
-import { Button } from "@/components/ui/button"
+import { EntryDialog, SEG_LIST, SEG_TRIGGER, type EntryTarget } from "@/EntryDialog"
 import { Card } from "@/components/ui/card"
 import { Toaster } from "@/components/ui/sonner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ThemeSwitch } from "@/ThemeSwitch"
 import { useMediaQuery } from "@/lib/use-media-query"
 import { cn, currentMonth, monthLabel, shiftMonth } from "@/lib/utils"
+
+const WIDE = "(min-width: 1024px)"
 
 export default function App({ api }: { api: Api }) {
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   )
   const [hasKey, setHasKey] = useState(() => apiKey.get() !== null)
+  const wide = useMediaQuery(WIDE)
 
   useEffect(() => {
     const forget = () => setHasKey(false)
@@ -33,11 +38,15 @@ export default function App({ api }: { api: Api }) {
     setHasKey(true)
   }
 
+  // Acima da barra de baixo no celular e no tablet; no canto de baixo na tela larga.
+  const offset = { bottom: wide ? 28 : 104 }
   return (
-    <QueryClientProvider client={queryClient}>
-      {hasKey ? <Screen api={api} /> : <ApiKeyForm onSave={save} />}
-      <Toaster theme="light" position="bottom-right" />
-    </QueryClientProvider>
+    <ThemeProvider attribute="class" storageKey="bk-theme" defaultTheme="system" enableSystem disableTransitionOnChange>
+      <QueryClientProvider client={queryClient}>
+        {hasKey ? <Screen api={api} /> : <ApiKeyForm onSave={save} />}
+        <Toaster position="bottom-center" offset={offset} mobileOffset={offset} />
+      </QueryClientProvider>
+    </ThemeProvider>
   )
 }
 
@@ -65,13 +74,25 @@ function fitTab(tab: string, wide: boolean): string {
   return tab === "month" ? "balance" : tab
 }
 
+/** Se a página já rolou: o cabeçalho só ganha a borda de baixo depois de rolar. */
+function useScrolled(): boolean {
+  const [scrolled, setScrolled] = useState(false)
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4)
+    window.addEventListener("scroll", onScroll, { passive: true })
+    return () => window.removeEventListener("scroll", onScroll)
+  }, [])
+  return scrolled
+}
+
 function Screen({ api }: { api: Api }) {
   const [month, setMonth] = useState(monthFromUrl)
   const [tab, setTab] = useState("balance")
-  const wide = useMediaQuery("(min-width: 1024px)")
+  const [adding, setAdding] = useState<EntryTarget | null>(null)
+  const wide = useMediaQuery(WIDE)
+  const scrolled = useScrolled()
   const fitted = fitTab(tab, wide)
   if (fitted !== tab) setTab(fitted)
-  const tabs = wide ? WIDE_TABS : TABS
   const view = useQuery({
     queryKey: ["month", month],
     queryFn: async () => {
@@ -89,6 +110,8 @@ function Screen({ api }: { api: Api }) {
     queryFn: async () => (await api.GET("/api/categories")).data || [],
   })
 
+  const categoryList = categories.data || []
+
   useEffect(() => {
     if (view.isError) toast.error(`Não foi possível carregar ${monthLabel(month)}`)
   }, [view.isError, month])
@@ -99,102 +122,130 @@ function Screen({ api }: { api: Api }) {
     setMonth(next)
   }
 
+  function changeTab(next: string) {
+    setTab(next)
+    window.scrollTo({ top: 0 })
+  }
+
   return (
-    <Tabs value={tab} onValueChange={setTab} className="min-h-svh gap-0">
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-3 pt-[env(safe-area-inset-top)] pb-4 sm:h-16 sm:flex-nowrap sm:border-b sm:border-border sm:px-8 sm:pb-0">
-        <div className="hidden items-center gap-2 font-display text-lg font-bold text-primary sm:flex">
+    <Tabs value={tab} onValueChange={changeTab} className="min-h-svh gap-0">
+      <header
+        className={cn(
+          "sticky top-0 z-20 flex items-center gap-1 border-b px-2 pt-[calc(env(safe-area-inset-top)+6px)] pb-1.5 backdrop-blur-[14px] transition-colors duration-200 [background:color-mix(in_oklab,var(--background)_86%,transparent)]",
+          "lg:h-[68px] lg:gap-4 lg:border-border lg:px-8 lg:py-2.5",
+          scrolled ? "border-border" : "border-transparent",
+        )}
+      >
+        <div className="hidden items-center gap-2.5 font-display text-lg leading-none font-bold text-primary lg:flex" translate="no">
           <img src="/apple-touch-icon.png?v=1" alt="" className="size-8 rounded-[22%]" />
           buck-kit
         </div>
-        <div className="flex w-full items-center justify-between gap-1 sm:w-auto">
-          <Button variant="ghost" size="icon-lg" aria-label="Mês anterior" onClick={() => go(-1)}>
-            ‹
-          </Button>
-          <div className="text-center font-display text-lg font-semibold sm:w-40">
+        <div className="mr-auto flex items-center gap-0.5 lg:mx-auto">
+          <MonthButton label="Mês anterior" icon={ChevronLeft} onClick={() => go(-1)} />
+          <div aria-live="polite" className="min-w-[8.5ch] text-center font-display text-lg leading-none font-semibold lg:min-w-[11ch]">
             {monthLabel(month)}
           </div>
-          <Button variant="ghost" size="icon-lg" aria-label="Próximo mês" onClick={() => go(1)}>
-            ›
-          </Button>
+          <MonthButton label="Próximo mês" icon={ChevronRight} onClick={() => go(1)} />
         </div>
-        <NavTabs tabs={tabs} className="hidden h-10 w-88 sm:flex" />
+        {wide && (
+          <TabsList aria-label="Seções" className={SEG_LIST}>
+            {WIDE_TABS.map(([value, label]) => (
+              <TabsTrigger key={value} value={value} className={SEG_TRIGGER}>
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        )}
+        <ThemeSwitch />
       </header>
 
-      <nav
-        aria-label="Navegação"
-        className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-card/95 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur sm:hidden"
-      >
-        <NavTabs tabs={tabs} bar className="w-full bg-transparent p-0 group-data-horizontal/tabs:h-16" />
-      </nav>
+      {!wide && <BottomBar tab={tab} onAdd={() => setAdding({ entity: "expense", kind: "one_off" })} />}
 
-      <main className={cn("mx-auto w-full px-5 pt-2 pb-[calc(9rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-8 sm:pb-8", wide ? "max-w-7xl" : "max-w-5xl")}>
+      <main className="mx-auto w-full max-w-[1240px] px-5 pt-2 pb-[calc(112px+env(safe-area-inset-bottom))] sm:px-8 sm:pt-4 lg:pt-8 lg:pb-12">
         {view.data ? (
           <>
             {wide && (
-              <TabsContent value="month" className="grid items-start gap-8 lg:grid-cols-[460px_1fr]">
-                <Balance api={api} month={month} view={view.data} compact />
-                <Expenses api={api} month={month} view={view.data} categories={categories.data || []} unified />
+              <TabsContent value="month" className="grid grid-cols-[400px_minmax(0,1fr)] items-start gap-12 text-base">
+                <Balance api={api} month={month} view={view.data} />
+                <Expenses api={api} month={month} view={view.data} categories={categoryList} unified />
               </TabsContent>
             )}
-            <TabsContent value="balance">
+            <TabsContent value="balance" className="text-base">
               <Balance api={api} month={month} view={view.data} />
             </TabsContent>
-            <TabsContent value="expenses">
-              <Expenses api={api} month={month} view={view.data} categories={categories.data || []} />
+            <TabsContent value="expenses" className="text-base">
+              <Expenses api={api} month={month} view={view.data} categories={categoryList} />
             </TabsContent>
-            <TabsContent value="analysis">
-              <Analysis api={api} month={month} categories={categories.data || []} />
+            <TabsContent value="analysis" className="text-base">
+              <Analysis api={api} month={month} categories={categoryList} />
             </TabsContent>
           </>
         ) : (
           <LoadingSkeleton />
         )}
       </main>
+
+      <EntryDialog
+        api={api}
+        month={month}
+        target={adding}
+        categories={categoryList}
+        onClose={() => setAdding(null)}
+      />
     </Tabs>
   )
 }
 
-function NavTabs({
-  tabs,
-  className,
-  bar = false,
-}: {
-  tabs: typeof TABS | typeof WIDE_TABS
-  className: string
-  bar?: boolean
-}) {
+function MonthButton({ label, icon: Icon, onClick }: { label: string; icon: LucideIcon; onClick: () => void }) {
   return (
-    <TabsList className={bar ? className : `border border-border bg-card ${className}`}>
-      {tabs.map(([value, label]) => (
-        <HeaderTab key={value} value={value} icon={bar ? TAB_ICONS[value] : undefined}>
-          {label}
-        </HeaderTab>
-      ))}
-    </TabsList>
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className="grid size-11 place-items-center rounded-xl text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+    >
+      <Icon aria-hidden className="size-[22px]" />
+    </button>
   )
 }
 
-function HeaderTab({ value, icon: Icon, children }: { value: string; icon?: LucideIcon; children: string }) {
-  if (Icon) {
-    return (
-      <TabsTrigger
-        value={value}
-        className="h-16 flex-col gap-1 border-0 text-sm font-medium text-muted-foreground outline-none [-webkit-tap-highlight-color:transparent] hover:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none data-active:bg-transparent! data-active:text-primary data-active:shadow-none! data-active:hover:text-primary"
-      >
-        <span className="rounded-full px-5 py-1 [[data-state=active]_&]:bg-secondary">
-          <Icon aria-hidden className="size-6" />
-        </span>
-        {children}
-      </TabsTrigger>
-    )
-  }
+/** Pílula de vidro flutuante com as três abas, o indicador que desliza e o "+" redondo de novo gasto. */
+function BottomBar({ tab, onAdd }: { tab: string; onAdd: () => void }) {
+  const index = Math.max(0, TABS.findIndex(([value]) => value === tab))
   return (
-    <TabsTrigger
-      value={value}
-      className="data-active:bg-secondary data-active:font-semibold data-active:text-primary data-active:shadow-none"
+    <nav
+      aria-label="Navegação"
+      className="pointer-events-none fixed inset-x-3.5 bottom-[max(14px,env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-[480px] items-center gap-2.5"
     >
-      {children}
-    </TabsTrigger>
+      <TabsList className="glass pointer-events-auto relative grid h-auto flex-1 grid-cols-3 rounded-full p-[5px] group-data-horizontal/tabs:h-auto">
+        <span
+          aria-hidden
+          className="absolute inset-y-[5px] left-[5px] w-[calc((100%-10px)/3)] rounded-full transition-transform duration-[380ms] ease-[cubic-bezier(.3,1.3,.5,1)] [background:color-mix(in_oklab,var(--primary)_13%,transparent)]"
+          style={{ transform: `translateX(${index * 100}%)` }}
+        />
+        {TABS.map(([value, label]) => {
+          const Icon = TAB_ICONS[value]
+          return (
+            <TabsTrigger
+              key={value}
+              value={value}
+              className="group/bar z-[1] h-[54px] flex-col gap-[3px] rounded-full border-0 text-[11px] font-medium tracking-[.01em] text-muted-foreground transition-colors duration-200 outline-none hover:text-muted-foreground focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-ring data-active:bg-transparent! data-active:font-semibold data-active:text-primary data-active:shadow-none! dark:data-active:border-transparent dark:data-active:text-primary"
+            >
+              <Icon aria-hidden className="size-[22px]! transition-transform duration-150 ease-(--ease-out) group-active/bar:scale-90" />
+              {label}
+            </TabsTrigger>
+          )
+        })}
+      </TabsList>
+      <button
+        type="button"
+        aria-label="Novo gasto"
+        onClick={onAdd}
+        className="pointer-events-auto grid size-16 flex-none place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_12px_28px_-12px_color-mix(in_oklab,var(--primary)_90%,transparent),inset_0_1px_0_rgb(255_255_255/.25)] transition-transform duration-150 ease-(--ease-out) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[.93]"
+      >
+        <Plus aria-hidden strokeWidth={2.4} className="size-[26px]" />
+      </button>
+    </nav>
   )
 }
 

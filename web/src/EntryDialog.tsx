@@ -22,7 +22,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { KindDot } from "@/LimitRuler"
 import {
   centsToInput,
   cn,
@@ -55,12 +54,40 @@ type EntryDialogProps = {
   onClose: () => void
 }
 
+/**
+ * O diálogo do protótipo: bottom sheet que sobe de baixo no celular e diálogo de 480px centrado a
+ * partir de 640px. Vale para o lançamento e para a meta de poupança.
+ */
+export const SHEET = cn(
+  "top-auto bottom-0 left-0 block max-h-[92%] w-full max-w-none translate-x-0 translate-y-0 overflow-y-auto overscroll-contain rounded-none rounded-t-[22px] bg-card px-5 pt-2 pb-[max(20px,env(safe-area-inset-bottom))] text-base text-card-foreground shadow-[0_-10px_40px_-10px_rgb(0_0_0/.3)] ring-0 duration-300 ease-(--ease-out)",
+  "data-open:zoom-in-100 data-open:slide-in-from-bottom data-closed:zoom-out-100 data-closed:slide-out-to-bottom",
+  "sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:max-h-[86%] sm:w-[480px] sm:max-w-[480px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[20px] sm:p-6 sm:duration-200 sm:data-open:zoom-in-[.98] sm:data-open:slide-in-from-bottom-4 sm:data-closed:zoom-out-[.98] sm:data-closed:slide-out-to-bottom-0",
+)
+
+/** Puxador do bottom sheet; some no diálogo centrado. */
+export function Grabber() {
+  return <div aria-hidden className="mx-auto mt-0.5 mb-3.5 h-[5px] w-10 rounded-[5px] bg-input sm:hidden" />
+}
+
+/** Controle segmentado do protótipo (`.seg`) sobre o `Tabs` do shadcn. */
+export const SEG_LIST =
+  "h-auto gap-[2px] rounded-xl bg-surface-2 p-[3px] group-data-horizontal/tabs:h-auto"
+export const SEG_TRIGGER =
+  "h-[34px] flex-none rounded-[9px] border-0 px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-active:bg-card data-active:text-foreground group-data-[variant=default]/tabs-list:data-active:shadow-[0_1px_2px_rgb(0_0_0/.12)] dark:text-muted-foreground dark:data-active:border-transparent dark:data-active:bg-card dark:data-active:text-foreground"
+
+/** Input do sheet: 46px, cantos de 12px e fundo da página. */
+const INPUT =
+  "h-[46px] rounded-xl border-input bg-background px-3 text-base md:text-base dark:bg-background focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-ring"
+const SELECT =
+  "w-full rounded-xl border-input bg-background px-3 text-base data-[size=default]:h-[46px] dark:bg-background dark:hover:bg-background"
+
 export function EntryDialog(props: EntryDialogProps) {
   const { target, onClose } = props
   return (
     <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
       {target && (
-        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] gap-5 overflow-y-auto p-6 sm:max-w-md" showCloseButton={false}>
+        <DialogContent className={SHEET} showCloseButton={false}>
+          <Grabber />
           <EntryForm {...props} target={target} />
         </DialogContent>
       )}
@@ -96,9 +123,9 @@ const INCOME_TABS: [IncomeKind, string][] = [
 ]
 
 const EXPENSE_TABS: [ExpenseKind, string][] = [
-  ["recurring", "Recorrente"],
-  ["installment", "Parcelas"],
   ["one_off", "Pontual"],
+  ["recurring", "Recorrente"],
+  ["installment", "Parcelamento"],
   ["estimate", "Estimativa"],
 ]
 
@@ -200,8 +227,8 @@ function dialogTitle(editing: boolean, isExpense: boolean, kind: Kind): string {
 }
 
 function submitLabel(editing: boolean, isExpense: boolean): string {
-  if (editing) return "Salvar"
-  return isExpense ? "Salvar gasto" : "Salvar entrada"
+  if (editing) return "Salvar Alterações"
+  return isExpense ? "Salvar Gasto" : "Salvar Entrada"
 }
 
 function removeLabel(kind: Kind, month: string): string {
@@ -209,23 +236,28 @@ function removeLabel(kind: Kind, month: string): string {
   return kind === "installment" ? "Apagar compra" : "Apagar"
 }
 
-type FieldKey = "date" | "month" | "released" | "startMonth" | "installments" | "payment" | "category"
+type FieldKey = "date" | "month" | "released" | "startMonth" | "installments" | "category"
 
 /**
- * Linhas do formulário conforme o tipo (mockup, frames 7 e 8): o campo ao lado do Valor e os
- * da linha de baixo. Na edição de série, o início não muda e o Pagamento sobe para o lado do Valor.
+ * Campos do tipo, em linhas de até dois lado a lado (protótipo: Categoria + Data). Na edição de
+ * série, o início não muda e sai do formulário.
  */
-function fieldLayout(kind: Kind, editing: boolean, isExpense: boolean): [FieldKey | null, FieldKey[]] {
-  if (hasDate(kind)) return ["date", isExpense ? ["month", "payment", "category"] : ["month", "released"]]
-  if (kind === "installment") return ["installments", ["startMonth", "payment", "category"]]
-  if (!isExpense) return [editing ? null : "startMonth", []]
-  return editing ? ["payment", ["category"]] : ["startMonth", ["payment", "category"]]
+function fieldRows(kind: Kind, editing: boolean, isExpense: boolean): FieldKey[][] {
+  if (hasDate(kind)) return isExpense ? [["category", "date"], ["month"]] : [["date", "month"], ["released"]]
+  if (kind === "installment") return [["category", "installments"], ["startMonth"]]
+  const start: FieldKey[] = editing ? [] : ["startMonth"]
+  return isExpense ? [["category", ...start]] : [start]
 }
 
 /** A compra parcelada em edição, com a parcela do mês; `undefined` se não houver parcela no mês. */
 function installmentOf(target: EntryTarget) {
   if (target.entity !== "expense" || !target.item?.installment) return undefined
   return { item: target.item, installment: target.item.installment }
+}
+
+const NAME_PLACEHOLDER: Record<EntryTarget["entity"], string | undefined> = {
+  expense: "Ex.: Mercado Giassi…",
+  income: undefined,
 }
 
 function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps & { target: EntryTarget }) {
@@ -254,13 +286,13 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
   const field: Record<FieldKey | "amount", ReactNode> = {
     amount: (
       <Field key="amount" label={form.kind === "installment" ? "Valor da parcela" : "Valor"}>
-        {(id) => <MoneyInput id={id} value={form.amount} onChange={(amount) => set({ amount })} />}
+        {(id) => <MoneyInput id={id} value={form.amount} onChange={(amount) => set({ amount })} big />}
       </Field>
     ),
     date: (
       <Field key="date" label="Data">
         {(id) => (
-          <Input id={id} type="date" className="h-10 appearance-none text-left [&::-webkit-date-and-time-value]:text-left" value={form.date} onChange={(e) => set({ date: e.target.value })} />
+          <Input id={id} type="date" className={cn(INPUT, "appearance-none text-left [&::-webkit-date-and-time-value]:text-left")} value={form.date} onChange={(e) => set({ date: e.target.value })} />
         )}
       </Field>
     ),
@@ -287,25 +319,10 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
           <Input
             id={id}
             inputMode="numeric"
-            className="h-10 tabular-nums"
+            className={cn(INPUT, "tabular-nums")}
             value={form.installments}
             onChange={(e) => set({ installments: e.target.value })}
           />
-        )}
-      </Field>
-    ),
-    payment: (
-      <Field key="payment" label="Pagamento">
-        {(id) => (
-          <Select value={form.payment} onValueChange={(payment) => set({ payment: payment as Payment })}>
-            <SelectTrigger id={id} className="h-10 w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="credit">Crédito</SelectItem>
-              <SelectItem value="debit">Débito</SelectItem>
-            </SelectContent>
-          </Select>
         )}
       </Field>
     ),
@@ -313,7 +330,7 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
       <Field key="category" label="Categoria">
         {(id) => (
           <Select value={categoryId} onValueChange={(value) => set({ categoryId: value })}>
-            <SelectTrigger id={id} className="h-10 w-full">
+            <SelectTrigger id={id} className={SELECT}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -329,12 +346,10 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
     ),
   }
 
-  const [second, third] = fieldLayout(form.kind, editing, isExpense)
-
   return (
-    <form onSubmit={submit} className="grid gap-5">
-      <DialogHeader>
-        <DialogTitle className="font-display text-xl font-semibold">
+    <form onSubmit={submit}>
+      <DialogHeader className="gap-1">
+        <DialogTitle className="font-display text-xl leading-tight font-semibold">
           {dialogTitle(editing, isExpense, form.kind)}
         </DialogTitle>
         <DialogDescription>
@@ -346,16 +361,36 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
         <KindTabs isExpense={isExpense} value={form.kind} onChange={(kind) => set({ kind })} />
       )}
 
+      {field.amount}
+
       <Field label="Nome">
-        {(id) => <Input id={id} className="h-10" value={form.name} onChange={(e) => set({ name: e.target.value })} />}
+        {(id) => (
+          <Input
+            id={id}
+            className={INPUT}
+            placeholder={NAME_PLACEHOLDER[target.entity]}
+            autoComplete="off"
+            value={form.name}
+            onChange={(e) => set({ name: e.target.value })}
+          />
+        )}
       </Field>
 
-      <div className="grid grid-cols-2 gap-3">
-        {field.amount}
-        {second && field[second]}
-      </div>
+      {fieldRows(form.kind, editing, isExpense).map((row) => (
+        <FieldRow key={row.join()}>{row.map((key) => field[key])}</FieldRow>
+      ))}
 
-      <FieldRow>{third.map((key) => field[key])}</FieldRow>
+      {isExpense && (
+        <Segmented
+          label="Pagamento"
+          value={form.payment}
+          onChange={(payment) => set({ payment: payment as Payment })}
+          options={[
+            ["credit", "Crédito"],
+            ["debit", "Débito"],
+          ]}
+        />
+      )}
 
       <PlannedCheckbox visible={isExpense} checked={form.planned} onChange={(planned) => set({ planned })} />
 
@@ -378,29 +413,30 @@ function EntryForm({ api, month, target, categories, onClose }: EntryDialogProps
         />
       )}
 
-      <DialogFooter className="m-0 flex-row items-center justify-between gap-2 border-t-0 bg-transparent p-0 sm:justify-between">
-        {editing ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            onClick={() => void finish(removeCall(api, target.entity, item.id, month))}
-          >
-            {removeLabel(form.kind, month)}
-          </Button>
-        ) : (
-          <span />
-        )}
-        <div className="flex gap-2">
-          <Button type="button" variant="outline" onClick={onClose}>
-            Cancelar
-          </Button>
-          <Button type="submit">{submitLabel(editing, isExpense)}</Button>
-        </div>
+      <DialogFooter className="m-0 mt-6 flex-row gap-2.5 border-t-0 bg-transparent p-0 sm:justify-stretch">
+        <Button type="button" variant="outline" className={cn(ACTION, "border-input dark:bg-card")} onClick={onClose}>
+          Cancelar
+        </Button>
+        <Button type="submit" className={ACTION}>
+          {submitLabel(editing, isExpense)}
+        </Button>
       </DialogFooter>
+      {editing && (
+        <Button
+          type="button"
+          variant="ghost"
+          className="mt-2 h-11 w-full rounded-[11px] text-[.9375rem] text-destructive hover:bg-destructive/10 hover:text-destructive"
+          onClick={() => void finish(removeCall(api, target.entity, item.id, month))}
+        >
+          {removeLabel(form.kind, month)}
+        </Button>
+      )}
     </form>
   )
 }
+
+/** Botão de largura total do rodapé do sheet. */
+const ACTION = "h-12 flex-1 rounded-[11px] text-[.9375rem] font-medium"
 
 function Description({
   editing,
@@ -446,7 +482,7 @@ function InstallmentPreview({
       ? `Em ${monthLabel(month)} aparece como ${number} de ${total}.`
       : `Não aparece em ${monthLabel(month)}.`
   return (
-    <div className="rounded-md border border-border bg-secondary px-3 py-2 text-sm text-muted-foreground">
+    <div className="mt-4 rounded-xl border border-border bg-surface-2 px-3 py-2.5 text-sm text-muted-foreground">
       {shown} A última parcela cai em {monthLabel(shiftMonth(start, total - prepaid - 1))}.
     </div>
   )
@@ -474,7 +510,7 @@ function PrepaymentSection({
   const prepayment = item.prepayment
   if (prepayment)
     return (
-      <div className="grid gap-2 border-t border-border pt-4">
+      <div className="mt-5 grid gap-2 border-t border-border pt-4">
         <div className="font-display text-base font-semibold">Antecipação em {monthLabel(month)}</div>
         <div className="flex items-center justify-between gap-3">
           <div className="text-sm text-muted-foreground">
@@ -506,7 +542,7 @@ function PrepaymentSection({
       "Antecipação não salva",
     )
   return (
-    <div className="grid gap-3 border-t border-border pt-4">
+    <div className="mt-5 grid gap-3 border-t border-border pt-4">
       <div className="font-display text-base font-semibold">Antecipar parcelas em {monthLabel(month)}</div>
       <div
         className="grid grid-cols-[1fr_1fr_auto] items-end gap-3"
@@ -521,14 +557,14 @@ function PrepaymentSection({
             <Input
               id={id}
               inputMode="numeric"
-              className="h-10 tabular-nums"
+              className={cn(INPUT, "tabular-nums")}
               value={count}
               onChange={(e) => setCount(e.target.value)}
             />
           )}
         </Field>
         <Field label="Desconto">{(id) => <MoneyInput id={id} value={discount} onChange={setDiscount} />}</Field>
-        <Button type="button" variant="outline" className="h-10" onClick={antecipate}>
+        <Button type="button" variant="outline" className="h-[46px] rounded-xl px-3.5 text-[.9375rem] dark:bg-card" onClick={antecipate}>
           Antecipar
         </Button>
       </div>
@@ -557,52 +593,52 @@ function PlannedCheckbox({
   const id = useId()
   if (!visible) return null
   return (
-    <div className="flex items-center gap-2">
+    <div className="mt-4 flex items-center gap-2">
       <Checkbox id={id} checked={checked} onCheckedChange={(value) => onChange(value === true)} />
       <Label htmlFor={id}>Gasto planejado (fora do limite)</Label>
     </div>
   )
 }
 
-/** Linha de campos lado a lado; some quando o tipo não tem campos nela. */
+/** Linha do sheet: um campo de largura total ou dois lado a lado; some sem campos. */
 function FieldRow({ children }: { children: ReactNode[] }) {
   if (children.length === 0) return null
-  return (
-    <div
-      className={cn(
-        "grid gap-3",
-        ["", "grid-cols-1", "grid-cols-2", "grid-cols-2 *:last:col-span-2 sm:grid-cols-3 sm:*:last:col-span-1"][children.length],
-      )}
-    >
-      {children}
-    </div>
-  )
+  return <div className={cn("grid gap-3", children.length > 1 && "grid-cols-2")}>{children}</div>
 }
 
-/** Abas de tipo do lançamento novo; as de gasto têm a bolinha da cor do tipo. */
+/** Tipo do lançamento novo: grade 2×2 no gasto, Fixa | Variável na entrada. */
 function KindTabs({ isExpense, value, onChange }: { isExpense: boolean; value: Kind; onChange: (kind: Kind) => void }) {
-  return (
-    <Tabs value={value} onValueChange={(kind) => onChange(kind as Kind)}>
-      <TabsList className="grid w-full grid-cols-2 border border-border bg-card group-data-horizontal/tabs:h-auto sm:flex sm:group-data-horizontal/tabs:h-10">
-        {(isExpense ? EXPENSE_TABS : INCOME_TABS).map(([kind, label]) => (
-          <KindTab key={kind} value={kind}>
-            {isExpense && <KindDot kind={kind as ExpenseKind} />}
-            {label}
-          </KindTab>
-        ))}
-      </TabsList>
-    </Tabs>
-  )
+  return <Segmented label="Tipo" value={value} onChange={(kind) => onChange(kind as Kind)} options={isExpense ? EXPENSE_TABS : INCOME_TABS} />
 }
 
-function KindTab({ value, children }: { value: string; children: ReactNode }) {
+/** Rótulo + controle segmentado de largura total (Tipo, Pagamento). */
+function Segmented({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  options: [string, string][]
+}) {
+  const id = useId()
   return (
-    <TabsTrigger
-      value={value}
-      className="h-9 px-1.5 text-sm data-active:bg-secondary data-active:font-semibold data-active:text-primary data-active:shadow-none sm:h-[calc(100%-1px)]"
-    >
-      {children}
-    </TabsTrigger>
+    <div className="mt-4 flex flex-col gap-1.5">
+      <span id={id} className="text-sm font-medium text-muted-foreground">
+        {label}
+      </span>
+      <Tabs value={value} onValueChange={onChange}>
+        <TabsList aria-labelledby={id} className={cn(SEG_LIST, "grid w-full grid-cols-2")}>
+          {options.map(([option, text]) => (
+            <TabsTrigger key={option} value={option} className={cn(SEG_TRIGGER, "w-full")}>
+              {text}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+    </div>
   )
 }
 
@@ -610,8 +646,8 @@ function KindTab({ value, children }: { value: string; children: ReactNode }) {
 export function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId()
   return (
-    <div className="grid min-w-0 gap-2">
-      <Label htmlFor={id} className="text-muted-foreground">
+    <div className="mt-4 grid min-w-0 gap-1.5">
+      <Label htmlFor={id} className="text-sm font-medium text-muted-foreground">
         {label}
       </Label>
       {children(id)}
@@ -624,23 +660,35 @@ export function MoneyInput({
   id,
   value,
   onChange,
-  className,
+  big,
 }: {
   id: string
   value: string
   onChange: (value: string) => void
-  className?: string
+  /** O Valor grande do sheet (60px, fonte de display). */
+  big?: boolean
 }) {
   return (
     <div className="relative">
-      <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
+      <span
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute top-1/2 -translate-y-1/2 text-muted-foreground",
+          big ? "left-3.5 font-display text-2xl leading-none font-semibold" : "left-3",
+        )}
+      >
         R$
       </span>
       <Input
         id={id}
         inputMode="decimal"
         placeholder="0,00"
-        className={cn("h-10 pl-9 tabular-nums", className)}
+        autoComplete="off"
+        className={cn(
+          INPUT,
+          "tabular-nums",
+          big ? "h-[60px] pl-[52px] font-display text-[1.75rem] leading-none font-bold tracking-[-0.02em] md:text-[1.75rem]" : "pl-9",
+        )}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -662,7 +710,7 @@ function MonthSelect({
   const options = monthsAround(around)
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger id={id} className="h-10 w-full">
+      <SelectTrigger id={id} className={SELECT}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

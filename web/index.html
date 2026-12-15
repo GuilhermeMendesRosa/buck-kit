@@ -10,6 +10,16 @@
     <meta name="theme-color" content="#FAF7FC" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=1" />
     <title>buck-kit</title>
+    <script>
+      // Tema antes da pintura (ADR 0019): a escolha salva pelo next-themes, senão a do sistema.
+      (function () {
+        var saved = localStorage.getItem("bk-theme");
+        var dark = saved === "dark" || ((!saved || saved === "system") && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.add(dark ? "dark" : "light");
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        if (dark) document.querySelector('meta[name="theme-color"]').content = "#141017";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
